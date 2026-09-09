@@ -69,7 +69,7 @@ sudo installer -pkg dist/HP-M1132-Printer-Application-0.5.0-alpha5.pkg -target /
 open "/Applications/HP M1132 Setup.app"
 ```
 
-The builder pins libcups 3.0.2, PAPPL 1.4.12 and the foo2zjs source snapshot, pins and builds libusb 1.0.30 from its official release source, and explicitly builds PAPPL with USB support. PAPPL's optional JPEG/PNG input filters, PAM integration, and libcups' PDF RIP are disabled because the macOS-facing Everywhere queue already supplies URF/PWG Raster. PAPPL's USB read callback is locally patched so an ordinary no-data bulk-IN timeout returns after 150ms instead of logging an error after 10 seconds.
+The builder pins libcups 3.0.2, PAPPL 1.4.12, libusb 1.0.30, OpenSSL 3.6.4 and the foo2zjs source snapshot. OpenSSL is built statically for arm64 with a macOS 13.0 deployment target, libcups D-Bus support is disabled, and PAPPL is explicitly built with USB support. PAPPL's optional JPEG/PNG input filters, PAM integration, and libcups' PDF RIP are disabled because the macOS-facing Everywhere queue already supplies URF/PWG Raster. PAPPL's USB read callback is locally patched so an ordinary no-data bulk-IN timeout returns after 150ms instead of logging an error after 10 seconds.
 
 It creates:
 
@@ -122,9 +122,13 @@ The build intentionally verifies the transport split:
 - static PAPPL linking now uses `pkg-config --static --libs pappl`, so `Requires.private`/`Libs.private` dependencies are not silently omitted.
 - helper path construction is bounds-checked and cannot silently truncate a long path.
 - the unused alpha2 runtime `ipptransform` binary was removed instead of pretending PAPPL 1.4.x was wired for direct PDF input.
+- OpenSSL is now pinned and statically linked, and libcups D-Bus support is disabled, removing accidental Homebrew dylib dependencies that required macOS 26.
+- the native macOS builder is forced to arm64-only for libcups/PAPPL instead of producing a broken mixed universal build against arm64-only dependencies.
+- `Setup.applescript` is compiled by the release build and its USB discovery command was fixed to pass native `osacompile`.
+- package staging strips AppleDouble `._*` metadata before `pkgbuild`.
 
 ## Alpha limitations
 
-The source has unit/static/API-contract checks. The macOS package is built natively on arm64 macOS 26; physical printing on the target M1132 remains a separate hardware validation step. The PKG is ad-hoc signed, not Developer ID notarized.
+The release package is built natively on Apple Silicon macOS 26 with an arm64/macOS 13.0 deployment target. The final executable has no Homebrew/runtime build-tree dylib dependencies. Physical printing on the target M1132 remains a separate hardware validation step. The contained executables are ad-hoc signed; the PKG itself is not Developer ID signed or notarized.
 
 Mixed page dimensions inside one print job remain intentionally rejected because foo2zjs job-level paper/media options are fixed when the encoder process starts.

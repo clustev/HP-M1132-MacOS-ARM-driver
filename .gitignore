@@ -1,0 +1,8 @@
+.build/
+dist/
+tests/test_options
+tests/test_raw_uri
+tests/test_write_all
+.DS_Store
+hp-m1132-printer-app
+hp_m1132_printer_app.plist

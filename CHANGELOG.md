@@ -1,0 +1,31 @@
+# Changelog
+
+## 0.5.0-alpha5
+
+- Fixed PAPPL `media_ready` initialization for every advertised media source.
+- Corrected darkness semantics: neutral configured darkness is 50 and per-job offset is clamped before mapping to foo2zjs density.
+- Replaced unsupported PAPPL device-URI hot-swap with a transactional queue reconfiguration helper and state rollback.
+- Added interrupted-transaction recovery and idle-job guards before transport changes.
+- Added CUPS ingress gating during transport changes and guaranteed re-enable on success/failure.
+- Made the foo2zjs stdin pipe non-blocking with poll-based stall timeout and cancellation checks.
+- Kept the PAPPL web UI local-only, removed web-log exposure, and added launchd `Umask=0077`.
+- Unified package/application version propagation from the VERSION file.
+- Forced native dependency builds to arm64 and fixed the Setup AppleScript so the release passes real `osacompile` on macOS.
+- Pinned OpenSSL 3.6.4 and linked it statically; disabled libcups D-Bus to eliminate Homebrew runtime dylibs and preserve the macOS 13 deployment target.
+- Removed AppleDouble `._*` metadata from the staged package payload.
+
+
+## 0.4.0-alpha4
+
+- Replaced the legacy PPD/filter architecture with a PAPPL Printer Application front end.
+- Added separate physical transports for direct USB and strict one-way RAW 9100 print servers.
+- Split foo2zjs into USB and network encoders; network build removes PJL status/backchannel requests only.
+- Added USB GET_PORT_STATUS and bounded PJL backchannel draining.
+- Updated PAPPL to 1.4.12 and pinned libcups 3.0.2 and libusb 1.0.30.
+- Added deterministic launchd state/config/spool paths.
+- Added complete A4 media defaults so PAPPL validates printer creation correctly.
+- Fixed inherited child file descriptors, RAW poll error handling, diagnostics environment propagation, and USB device-list parsing.
+- Made Mach-O dependency bundling fail closed.
+- Fixed static PAPPL linking to use `pkg-config --static --libs pappl` so private dependencies are included.
+- Added checked helper-path construction instead of silent `snprintf` truncation.
+- Added ASan/UBSan, GCC analyzer, Clang strict syntax, API-contract, shell, transport-isolation and build-script gates.
