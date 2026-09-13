@@ -46,12 +46,12 @@ on run
     set modeInfo to "USB напрямую. Включены штатные USB GET_PORT_STATUS и исходные PJL INFO STATUS / USTATUS запросы foo2zjs."
   else
     set d to display dialog "IP-адрес или имя старого роутера / RAW print server (без :9100):" default answer "192.168.1.1" buttons {"Отмена", "Настроить"} default button "Настроить" with title "HP M1132 RAW 9100"
-    set host to text returned of d
-    if host is "" then return
+    set rawHost to text returned of d
+    if rawHost is "" then return
 
-    set probeHost to host
-    if host starts with "[" and host ends with "]" then
-      set probeHost to text 2 thru -2 of host
+    set probeHost to rawHost
+    if rawHost starts with "[" and rawHost ends with "]" then
+      set probeHost to text 2 thru -2 of rawHost
     end if
 
     try
