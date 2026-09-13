@@ -88,8 +88,11 @@ cleanup() {
   trap - EXIT
   set +e
   if [[ "$TRANSACTION_OPEN" == 1 && -n "$BACKUP" && -f "$BACKUP" && ! -L "$BACKUP" ]]; then
-    restore_snapshot "$BACKUP" || true
-    /bin/rm -f "$BACKUP"
+    if restore_snapshot "$BACKUP"; then
+      /bin/rm -f "$BACKUP"
+    else
+      echo "ERROR: automatic rollback failed; preserving snapshot: $BACKUP" >&2
+    fi
   fi
   release_cups_gate
   exit "$rc"
