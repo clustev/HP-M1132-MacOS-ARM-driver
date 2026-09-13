@@ -7,9 +7,8 @@ on run
     return
   end try
 
-  set modeDialog to display dialog "Как подключён HP LaserJet M1132?" buttons {"Отмена", "RAW 9100", "USB напрямую"} default button "USB напрямую" with title "HP M1132 Printer Application"
+  set modeDialog to display dialog "Как подключён HP LaserJet M1132?" buttons {"Отмена", "RAW 9100", "USB напрямую"} default button "USB напрямую" cancel button "Отмена" with title "HP M1132 Printer Application"
   set modeChoice to button returned of modeDialog
-  if modeChoice is "Отмена" then return
 
   set envPrefix to "export PATH='/Library/PrinterApplications/HP-M1132/bin:/usr/bin:/bin:/usr/sbin:/sbin'; " & ¬
     "export CUPS_DATADIR='/Library/PrinterApplications/HP-M1132/Resources/cups'; " & ¬
@@ -45,20 +44,39 @@ on run
     set locationText to "USB Direct"
     set modeInfo to "USB напрямую. Включены штатные USB GET_PORT_STATUS и исходные PJL INFO STATUS / USTATUS запросы foo2zjs."
   else
-    set d to display dialog "IP-адрес или имя старого роутера / RAW print server (без :9100):" default answer "192.168.1.1" buttons {"Отмена", "Настроить"} default button "Настроить" with title "HP M1132 RAW 9100"
-    set rawHost to text returned of d
+    set rawDialog to display dialog "IP-адрес или имя RAW print server. IPv6 указывай в квадратных скобках. Порт 9100 добавится автоматически." default answer "192.168.1.1" buttons {"Отмена", "Настроить"} default button "Настроить" cancel button "Отмена" with title "HP M1132 RAW 9100"
+    set rawHost to text returned of rawDialog
     if rawHost is "" then return
 
-    set probeHost to rawHost
-    if rawHost starts with "[" and rawHost ends with "]" then
-      set probeHost to text 2 thru -2 of rawHost
+    if rawHost contains " " or rawHost contains tab or rawHost contains return or rawHost contains linefeed then
+      display dialog "В адресе RAW print server не должно быть пробелов или переводов строк." buttons {"OK"} default button 1 with icon stop
+      return
+    end if
+
+    if rawHost contains ":" then
+      if rawHost starts with "[" and rawHost ends with "]" then
+        if (count characters of rawHost) < 3 then
+          display dialog "Некорректный IPv6-адрес." buttons {"OK"} default button 1 with icon stop
+          return
+        end if
+        set probeHost to text 2 thru -2 of rawHost
+      else
+        display dialog "Порт указывать не нужно. Для IPv4/имени введи только адрес, например 192.168.77.200. IPv6 вводи как [fd00::1]." buttons {"OK"} default button 1 with icon stop
+        return
+      end if
+    else
+      if rawHost starts with "[" or rawHost ends with "]" then
+        display dialog "Некорректные квадратные скобки в адресе." buttons {"OK"} default button 1 with icon stop
+        return
+      end if
+      set probeHost to rawHost
     end if
 
     try
       do shell script "/usr/bin/nc -z -G 2 " & quoted form of probeHost & " 9100"
     on error
-      set w to display dialog "TCP/9100 сейчас не отвечает. Настроить всё равно?" buttons {"Отмена", "Всё равно"} default button "Отмена" with icon caution
-      if button returned of w is "Отмена" then return
+      set warningDialog to display dialog "TCP/9100 сейчас не отвечает. Настроить всё равно?" buttons {"Отмена", "Всё равно"} default button "Отмена" cancel button "Отмена" with icon caution
+      if button returned of warningDialog is not "Всё равно" then return
     end try
 
     set uriHost to probeHost
