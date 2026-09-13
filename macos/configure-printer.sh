@@ -186,25 +186,26 @@ if queue_exists; then
 
   if ! "$BIN" delete -d "$PRINTER"; then
     "$BIN" resume -d "$PRINTER" >/dev/null 2>&1 || true
-    TRANSACTION_OPEN=0
-    /bin/rm -f "$BACKUP"
-    BACKUP=""
-    echo "Unable to delete the old PAPPL physical queue." >&2
+    echo "Unable to delete the old PAPPL physical queue; restoring the saved state." >&2
     exit 72
   fi
 
   if ! add_physical_queue; then
     exit 76
   fi
-
-  TRANSACTION_OPEN=0
-  /bin/rm -f "$BACKUP"
-  BACKUP=""
 else
   add_physical_queue
 fi
 
+# Do not discard the rollback snapshot until the replacement physical queue is
+# visible through PAPPL. A nominally successful add must not make rollback
+# impossible if the server failed to commit or expose the queue.
 queue_exists || { echo "$PRINTER was not created." >&2; exit 77; }
+if [[ "$TRANSACTION_OPEN" == 1 ]]; then
+  TRANSACTION_OPEN=0
+  /bin/rm -f "$BACKUP"
+  BACKUP=""
+fi
 
 # The macOS-facing queue is stable across USB/RAW changes. Re-running lpadmin
 # updates metadata and repairs it if the user removed or modified it manually.
