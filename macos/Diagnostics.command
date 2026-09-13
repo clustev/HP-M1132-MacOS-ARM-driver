@@ -22,7 +22,9 @@ echo
 echo "-- listener / exposure --"
 LISTEN="$(lsof -nP -iTCP:8132 -sTCP:LISTEN 2>&1)"
 printf '%s\n' "$LISTEN"
-if printf '%s\n' "$LISTEN" | awk 'NR>1 && $0 !~ /127\.0\.0\.1:8132|\[::1\]:8132/ {bad=1} END {exit bad ? 0 : 1}'; then
+if ! printf '%s\n' "$LISTEN" | awk 'NR>1 && $0 ~ /LISTEN/ {found=1} END {exit found ? 0 : 1}'; then
+  echo "ERROR: port 8132 has no TCP listener."
+elif printf '%s\n' "$LISTEN" | awk 'NR>1 && $0 ~ /LISTEN/ && $0 !~ /127\.0\.0\.1:8132|\[::1\]:8132/ {bad=1} END {exit bad ? 0 : 1}'; then
   echo "ERROR: port 8132 appears to have a non-loopback listener."
 else
   echo "listener exposure: loopback-only (expected)"
