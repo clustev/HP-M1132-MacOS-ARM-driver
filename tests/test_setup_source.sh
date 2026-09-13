@@ -21,7 +21,8 @@ grep -Fq 'IPv6 вводи как [fd00::1].' "$SETUP"
 grep -Fq 'ERROR: port 8132 has no TCP listener.' "$DIAG"
 
 # A failed delete or an add that is not subsequently visible must retain the
-# state rollback until cleanup can restore the old physical queue.
+# state rollback until cleanup can restore the old physical queue. If automatic
+# restore itself fails, the snapshot must remain on disk for manual recovery.
 python3 - "$CONFIGURE" <<'PY'
 from pathlib import Path
 import sys
@@ -35,6 +36,13 @@ verify = s.index('queue_exists || { echo "$PRINTER was not created."', add_start
 commit = s.index('TRANSACTION_OPEN=0', add_start)
 if commit < verify:
     raise SystemExit('rollback is committed before replacement queue verification')
+cleanup_start = s.index('cleanup() {')
+cleanup_end = s.index('\n}\ntrap cleanup EXIT', cleanup_start)
+cleanup = s[cleanup_start:cleanup_end]
+if 'restore_snapshot "$BACKUP" || true' in cleanup:
+    raise SystemExit('cleanup can destroy a snapshot after a failed rollback')
+if 'if restore_snapshot "$BACKUP"; then' not in cleanup or 'preserving snapshot: $BACKUP' not in cleanup:
+    raise SystemExit('cleanup does not preserve rollback snapshot on restore failure')
 PY
 
 printf '%s\n' 'setup source regressions: ok'
