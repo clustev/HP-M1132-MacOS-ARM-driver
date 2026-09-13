@@ -14,6 +14,7 @@ test: tests/test_options tests/test_raw_uri tests/test_write_all api-contract
 	./tests/test_options
 	./tests/test_raw_uri
 	./tests/test_write_all
+	bash ./tests/test_setup_source.sh
 
 api-contract:
 	$(CC) -std=c99 -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -Itests/pappl14_stub -Isrc -Wall -Wextra -Werror -Werror=incompatible-pointer-types -fsyntax-only src/hp_m1132_printer_app.c
