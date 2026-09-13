@@ -9,11 +9,13 @@ int m1132_parse_raw_uri(const char *uri, char *host, size_t host_size, int *port
   const char *p, *end, *colon = NULL;
   size_t len;
   long n = 9100;
+  int bracketed = 0;
   char pbuf[8], *tail;
   if (!uri || !host || host_size < 2 || !port || strncmp(uri, prefix, sizeof(prefix)-1)) return 0;
   p = uri + sizeof(prefix)-1;
   if (!*p) return 0;
   if (*p == '[') {
+    bracketed = 1;
     end = strchr(++p, ']');
     if (!end || end == p) return 0;
     len = (size_t)(end-p);
@@ -38,7 +40,7 @@ int m1132_parse_raw_uri(const char *uri, char *host, size_t host_size, int *port
     n = strtol(pbuf, &tail, 10);
     if (*tail || n < 1 || n > 65535) return 0;
     if (*pe != '\0') return 0;
-  } else if (*end != '\0') {
+  } else if (!bracketed && *end != '\0') {
     return 0;
   }
   *port = (int)n;
