@@ -40,6 +40,35 @@ def color_document():
     path.write_bytes(pdf)
     return path
 
+def expected_bands():
+    bitmap = Path('.build/TestPage.pbm').read_bytes()
+    signature, dims, bits = bitmap.split(b'\n', 2)
+    assert signature == b'P4' and dims == b'9921 7015' and len(bits) == 1241 * 7015
+    def dots(left, top, right, bottom):
+        start, stop = int(left * 9921 / 595 / 8), int(right * 9921 / 595 / 8)
+        return sum(int.from_bytes(bits[y*1241+start:y*1241+stop], 'big').bit_count()
+                   for y in range(int(top*7015/842), int(bottom*7015/842)))
+    title = dots(50, 65, 430, 110)
+    samples = [dots(120, y-18, 445, y+5) for y in range(372, 485, 28)]
+    steps = [dots(x+3, 220, x+36, 254) for x in range(58, 510, 44)]
+    print('Raster content: title, text rows, gray steps', title, samples, steps, flush=True)
+    assert title > 10000 and min(samples) > 2500
+    assert len(steps) == 11 and all(a < b for a,b in zip(steps, steps[1:]))
+    raw = subprocess.check_output([engine/'Resources/bin/foo2zjs-network',
+        '-z','2','-P','-L','0','-r','1200x600','-g','9921x7015','-p','9',
+        '-s','7','-m','1','-T','3','-n','1'], input=bitmap, timeout=15)
+    print('Reference stream bytes:', len(raw), flush=True)
+    pos = raw.index(b'JZJZ') + 4
+    bands = []
+    while True:
+        size, kind = struct.unpack_from('>II', raw, pos)
+        assert 16 <= size <= len(raw)-pos
+        if kind in (4,5,6): bands.append(raw[pos:pos+size])
+        if kind == 1: break
+        pos += size
+    assert bands
+    return bands
+
 def read_job(listener, label):
     with listener.accept()[0] as client:
         client.settimeout(25)
@@ -52,11 +81,12 @@ def read_job(listener, label):
     if label == "Test page":
         # Parse records, not the compressed image bytes. ZJI_DMCOPIES is 4.
         offset = output.index(b'JZJZ') + 4
-        records, copies = [], []
+        records, copies, bands = [], [], []
         while True:
             size, kind, count, _, signature = struct.unpack_from('>IIIHH',output,offset)
             assert signature == 0x5a5a and 16 <= size <= len(output)-offset, (size, kind, offset)
             records.append(kind)
+            if kind in (4,5,6): bands.append(output[offset:offset+size])
             if kind == 2:
                 item = offset + 16
                 for _ in range(count):
@@ -70,7 +100,8 @@ def read_job(listener, label):
         assert records.count(0) == records.count(2) == records.count(3) == 1, records
         assert copies == [1], copies
         assert b'JZJZ' not in output[offset:]
-        print('ZjStream: one document, one page, one copy', flush=True)
+        assert bands == reference, (len(bands), len(reference), len(output))
+        print('ZjStream: one document, one page, one copy, all image bands identical', flush=True)
     print(label, 'RAW loopback received',len(output),'bytes on',target,flush=True)
 
 def validate(mode):
@@ -171,6 +202,7 @@ with socket.socket() as listener:
     print('Network preflight: connection made with zero payload',flush=True)
     page = engine.parent / 'TestPage.pwg'
     assert page.is_file()
+    reference = expected_bands()
     try:
         # Exercise the exact reported state (no queue, registration unavailable)
         # on this job's disposable user account. Always restore the test label.

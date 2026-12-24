@@ -367,7 +367,7 @@ iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Printer.icns"
 xcrun swift "$ROOT/scripts/test-page.swift" "$WORK/TestPage.pdf" "$VERSION"
 env -u CPPFLAGS -u LDFLAGS xcrun clang -O2 -Wall "$ROOT/scripts/test-raster.c" \
   -framework CoreGraphics -framework CoreFoundation -lcups -o "$WORK/test-raster"
-"$WORK/test-raster" "$WORK/TestPage.pdf" "$APP/Contents/Resources/TestPage.pwg"
+"$WORK/test-raster" "$WORK/TestPage.pdf" "$APP/Contents/Resources/TestPage.pwg" "$WORK/TestPage.pbm"
 plutil -lint "$APP/Contents/Info.plist"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"

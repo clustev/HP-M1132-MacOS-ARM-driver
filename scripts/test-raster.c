@@ -12,7 +12,7 @@
 enum { WIDTH = 9921, HEIGHT = 7015, STRIDE = (WIDTH + 7) / 8 };
 
 int main(int argc, char **argv) {
-  if (argc != 3) return 1;
+  if (argc != 4) return 1;
   CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)argv[1], strlen(argv[1]), false);
   CGPDFDocumentRef pdf = CGPDFDocumentCreateWithURL(url);
   if (!pdf || CGPDFDocumentGetNumberOfPages(pdf) != 1) return 2;
@@ -52,6 +52,10 @@ int main(int argc, char **argv) {
   h.cupsInteger[6] = HEIGHT;
   if (!r || !cupsRasterWriteHeader2(r, &h)) return 6;
   static const unsigned bayer[4][4] = {{0,8,2,10},{12,4,14,6},{3,11,1,9},{15,7,13,5}};
+  // Keep the exact pre-compression bitmap in the build tree only. The
+  // integration test compares its encoded bands against the TCP stream.
+  FILE *pbm = fopen(argv[3], "wb");
+  if (!pbm || fprintf(pbm, "P4\n%d %d\n", WIDTH, HEIGHT) < 0) return 8;
   size_t dots = 0;
   for (int y = 0; y < HEIGHT; y++) {
     unsigned char row[STRIDE] = {0};
@@ -61,8 +65,10 @@ int main(int argc, char **argv) {
         dots++;
       }
     }
+    if (fwrite(row, 1, STRIDE, pbm) != STRIDE) return 9;
     if (cupsRasterWritePixels(r, row, STRIDE) != STRIDE) return 7;
   }
+  if (fclose(pbm)) return 10;
   cupsRasterClose(r);
   free(pixels);
   return close(fd) || dots < 10000 || dots > WIDTH * HEIGHT / 2;
