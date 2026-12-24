@@ -67,6 +67,12 @@ with socket.socket() as listener:
         run(helper, target)
         print('Reconfiguration OK',flush=True)
     finally:
+        print('State directory:', [p.name for p in state.iterdir()] if state.is_dir() else 'missing')
+        if (state/'agent.log').exists(): print((state/'agent.log').read_text(errors='replace')[-1600:])
+        print((Path.home()/'Library/LaunchAgents/com.alessia.hp-m1132.agent.plist').read_bytes()[:1800])
+        diagnostic = subprocess.run(['launchctl','print',label],text=True,capture_output=True)
+        for line in diagnostic.stdout.splitlines():
+            if any(k in line for k in ('exit','state =','runs =','program =','pid =','directory =','error =')): print(line)
         if (state/'driver.log').exists(): print((state/'driver.log').read_text(errors='replace')[-3500:])
         subprocess.run(['lpstat','-t'], timeout=5)
         subprocess.run(['launchctl','bootout',label],timeout=10)

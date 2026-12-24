@@ -32,6 +32,8 @@ prepare_agent() {
   /usr/bin/plutil -replace WorkingDirectory -string "$STATE_BASE" "$pending"
   /usr/bin/plutil -replace EnvironmentVariables.XDG_CONFIG_HOME -string "$STATE_BASE" "$pending"
   /usr/bin/plutil -replace EnvironmentVariables.CUPS_DATADIR -string "$CUPS_DATADIR" "$pending"
+  /usr/bin/plutil -insert StandardErrorPath -string "$STATE_BASE/agent.log" "$pending"
+  /usr/bin/plutil -insert StandardOutPath -string "$STATE_BASE/agent.log" "$pending"
   /usr/bin/plutil -lint "$pending" >/dev/null
   /bin/cp "$BASE/hp-m1132-printer-app.conf" "$STATE_BASE/hp-m1132-printer-app.conf"
   if ! /usr/bin/cmp -s "$pending" "$PLIST"; then

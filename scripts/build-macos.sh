@@ -56,6 +56,17 @@ tar -xzf "$WORK/pappl.tgz" --strip-components=1 -C "$WORK/src/pappl"
 python3 "$ROOT/scripts/patch-device.py" "$WORK/src/pappl/pappl/device.c"
 python3 "$ROOT/scripts/patch-color.py" "$WORK/src/pappl/pappl/printer-ipp.c"
 
+# The LaunchAgent is headless. SwiftUI owns the interface, including status.
+python3 - "$WORK/src/pappl/pappl/mainloop-subcommands.c" <<'PYAGENT'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1])
+s=p.read_text()
+needle='if (!getaudit_addr(&ainfo, sizeof(ainfo)) && (ainfo.ai_flags & AU_SESSION_FLAG_HAS_GRAPHIC_ACCESS))'
+assert s.count(needle) == 1
+p.write_text(s.replace(needle, 'if (false && !getaudit_addr(&ainfo, sizeof(ainfo)) && (ainfo.ai_flags & AU_SESSION_FLAG_HAS_GRAPHIC_ACCESS))'))
+PYAGENT
+
 # USB direct deliberately keeps PJL USTATUS enabled, so we must consume its
 # bulk-IN replies without blocking the Printer Application for 10 seconds when
 # the printer has nothing to say. Patch only the USB read callback: a normal

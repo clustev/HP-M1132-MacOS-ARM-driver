@@ -39,3 +39,5 @@ The build fails if the network binary still contains those requests or if the US
 ## Monochrome IPP compatibility
 
 The application patches PAPPL printer-ipp.c during the build. scripts/patch-color.py maps standard job color modes to the single supported monochrome output before validation.
+
+PAPPL's optional macOS menu bar thread is disabled in this build. The per-user agent runs headlessly and SwiftUI provides status.
