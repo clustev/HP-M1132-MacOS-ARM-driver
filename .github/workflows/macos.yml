@@ -80,4 +80,4 @@ jobs:
           fi
           gh release create "v$version" "HP-M1132-Driver-$version.dmg" SHA256SUMS.txt \
             --target "$GITHUB_SHA" --prerelease --title "HP M1132 Driver $version" \
-            --notes "macOS 13+ on Apple Silicon. Replace the app in Applications, open it and choose Configure once. Allow local network access when asked. The print service checks the network during setup. The test button submits one A4 raster directly to the local driver. Ordinary CUPS printing is unchanged. Ad-hoc signed, not notarized. Physical device and macOS privacy prompts require manual verification."
+            --notes "macOS 13+ on Apple Silicon. Replace the app in Applications, open it and choose Configure once. Allow local network access when asked. The print service checks the network during setup. The test button submits one full-size A4 raster directly to the local driver. Includes a scaling fix for the alpha12 test sheet. Ordinary CUPS printing is unchanged. Ad-hoc signed, not notarized. Physical device and macOS privacy prompts require manual verification."

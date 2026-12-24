@@ -23,8 +23,12 @@ int main(int argc, char **argv) {
   memset(pixels, 255, (size_t)WIDTH * HEIGHT);
   CGContextRef ctx = CGBitmapContextCreate(pixels, WIDTH, HEIGHT, 8, WIDTH, gray, kCGImageAlphaNone);
   if (!ctx) return 4;
-  CGContextConcatCTM(ctx, CGPDFPageGetDrawingTransform(page, kCGPDFMediaBox,
-    CGRectMake(0, 0, WIDTH, HEIGHT), 0, false));
+  // The head has twice the horizontal resolution. Map PDF points to
+  // physical dots independently on the two axes.
+  CGRect box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
+  if (CGRectIsEmpty(box)) return 4;
+  CGContextScaleCTM(ctx, WIDTH / box.size.width, HEIGHT / box.size.height);
+  CGContextTranslateCTM(ctx, -box.origin.x, -box.origin.y);
   CGContextDrawPDFPage(ctx, page);
   CGContextRelease(ctx);
   CGColorSpaceRelease(gray);

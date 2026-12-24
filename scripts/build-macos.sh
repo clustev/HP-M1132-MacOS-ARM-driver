@@ -25,6 +25,11 @@ command -v brew >/dev/null || { echo "Homebrew is required for build dependencie
 export MACOSX_DEPLOYMENT_TARGET=13.0
 
 mkdir -p "$WORK/src" "$DEPS" "$OUT"
+xcrun swift "$ROOT/scripts/test-page.swift" "$WORK/TestPage.pdf" "$VERSION"
+env -u CPPFLAGS -u LDFLAGS xcrun clang -O2 -Wall "$ROOT/scripts/test-raster.c" \
+  -framework CoreGraphics -framework CoreFoundation -lcups -o "$WORK/test-raster"
+"$WORK/test-raster" "$WORK/TestPage.pdf" "$WORK/TestPage.pwg" "$WORK/TestPage.pbm"
+python3 "$ROOT/tests/test_sheet.py" "$WORK/TestPage.pbm"
 brew list pkgconf >/dev/null 2>&1 || brew install pkgconf
 
 # Run the portable release gate after the local build tools are guaranteed.
@@ -364,10 +369,7 @@ for size in 16 32 128 256 512; do
   sips -z "$((size*2))" "$((size*2))" "$ROOT/macos/Printer.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Printer.icns"
-xcrun swift "$ROOT/scripts/test-page.swift" "$WORK/TestPage.pdf" "$VERSION"
-env -u CPPFLAGS -u LDFLAGS xcrun clang -O2 -Wall "$ROOT/scripts/test-raster.c" \
-  -framework CoreGraphics -framework CoreFoundation -lcups -o "$WORK/test-raster"
-"$WORK/test-raster" "$WORK/TestPage.pdf" "$APP/Contents/Resources/TestPage.pwg" "$WORK/TestPage.pbm"
+cp "$WORK/TestPage.pwg" "$APP/Contents/Resources/TestPage.pwg"
 plutil -lint "$APP/Contents/Info.plist"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"

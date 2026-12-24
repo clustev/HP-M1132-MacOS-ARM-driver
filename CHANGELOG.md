@@ -1,3 +1,8 @@
+## 0.13.0-alpha13
+
+- Scale the A4 test sheet separately for 1200 horizontal and 600 vertical dpi. Supersedes alpha12, whose diagnostic image was too small.
+- Check all five text samples and eleven gray swatches before packaging and compare encoded image records on the wire with the original bitmap.
+
 ## 0.12.0-alpha12
 
 - During RAW and Windows setup, the active print service also connects to the selected host without sending print data. Wait for access before committing the new configuration.
