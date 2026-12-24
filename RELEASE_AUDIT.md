@@ -1,13 +1,13 @@
-# Аудит 0.16.0-alpha16
+# Audit 0.17.0-alpha17
 
-| Область | Метод и результат |
+| Area | Method and result |
 | --- | --- |
-| C-код печати, CUPS, Bonjour и генератор растра | Повторный запуск Clang Analyzer после исправлений прошёл без предупреждений. Модули параметров, RAW URI и записи проверены с ASan и UBSan. |
-| Печать и настройка | Прошли проверки USB, RAW, SMB, отмены и отката, включая 31 сценарий настройки. Проверена геометрия пробного листа и 11 градаций серого. |
-| SwiftUI и фоновые службы | Интерфейс собран для ARM64. Проверены сценарии оболочки и настройки служб. Сборка в Actions дополнительно запускает интерфейс и проверяет копию приложения из DMG. |
-| AirScan | На симуляторе проверены Bonjour, XML, PNG, PDF, JPEG, отклонение 1200 DPI и запрет повторного получения страницы. |
-| Физическое МФУ | macOS 27.3, Apple Silicon. Через ImageCaptureCore получен JPEG 2480×3508 при 300 DPI в оттенках серого. Проверены режим по журналу и размеры файла. Временный файл удалён. |
+| C printing, CUPS, Bonjour, raster generation | Clang Analyzer completed without warnings after fixes. Parameter, RAW URI, and output modules were checked with ASan and UBSan. |
+| Printing and setup | USB, RAW, SMB, cancellation, and rollback checks passed, including 31 setup scenarios. Test page geometry and 11 grayscale levels were checked. |
+| SwiftUI and background services | ARM64 interface build and shell/service setup scenarios checked. GitHub Actions also launches the interface and checks the app copied from the DMG. |
+| AirScan | Bonjour, XML, PNG, PDF, JPEG, rejection of 1200 DPI, and prevention of repeated page retrieval checked in simulation. |
+| Physical MFP | macOS 27.3 on Apple Silicon. ImageCaptureCore produced a grayscale JPEG at 300 DPI, 2480×3508 pixels. Logging mode and file size checked; temporary file removed. |
 
-## Границы проверки
+## Verification limits
 
-На alpha16 отдельно не проверялись печать на бумаге, реальный сервер Windows, интерфейсы «Просмотра» и «Захвата изображений», одновременная печать и сканирование, отключение кабеля во время задания и выход из сна. macOS 28 не проверена. Статический анализ и тесты не исключают ошибок в непроверенных сценариях.
+Paper output, a real Windows server, the Image Capture and Preview interfaces, concurrent printing and scanning, cable removal during a job, and sleep/wake were not separately verified on alpha16. macOS 28 has not been tested. Static analysis and automated checks do not rule out issues in untested scenarios.

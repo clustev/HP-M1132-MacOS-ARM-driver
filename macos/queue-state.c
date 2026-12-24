@@ -13,11 +13,11 @@ static char target[200] = "ipp://localhost:8132/ipp/print/HP_M1132";
 
 static int describe(const char *uri, int state) {
   if (!uri || !state) {
-    fputs("CUPS не вернул адрес или состояние очереди.\n", stderr);
+    fputs("CUPS did not return the queue address or state.\n", stderr);
     return 70;
   }
   if (strcmp(uri, target)) {
-    fputs("Имя принтера уже занято другой очередью. Проверьте раздел «Принтеры и сканеры».\n", stderr);
+    fputs("The printer name is already used by another queue. Check Printers & Scanners.\n", stderr);
     return 73;
   }
   puts(state == IPP_PSTATE_STOPPED ? "paused" : "enabled");
@@ -66,7 +66,7 @@ static int send_test(const char *file) {
   http_t *http = httpConnect2("localhost", 8132, NULL, AF_UNSPEC, HTTP_ENCRYPTION_NEVER, 1, 3000, NULL);
   if (!http) {
     fclose(fp);
-    fputs("Служба печати недоступна.\n", stderr);
+    fputs("Print service is unavailable.\n", stderr);
     return 69;
   }
   ipp_t *request = ippNewRequest(IPP_OP_PRINT_JOB);
@@ -100,7 +100,7 @@ static int send_test(const char *file) {
       rc = 0;
     }
   }
-  if (rc) fputs("Нет подтверждения от службы. Проверьте очередь перед повтором.\n", stderr);
+  if (rc) fputs("No confirmation from the service. Check the queue before retrying.\n", stderr);
   ippDelete(reply);
   httpClose(http);
   return rc;
@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
     puts("missing");
     rc = 0;
   } else if (!reply || status > IPP_STATUS_OK_CONFLICTING) {
-    fprintf(stderr, "Не удалось запросить список принтеров CUPS. %s (IPP 0x%04x)\n",
+    fprintf(stderr, "Could not query the CUPS printer list. %s (IPP 0x%04x)\n",
             cupsLastErrorString(), (unsigned)status);
     rc = 69;
   } else {

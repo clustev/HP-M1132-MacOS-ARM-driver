@@ -24,7 +24,7 @@ check_port() {
     if ! /usr/bin/nc -z -G 1 localhost 8132 >/dev/null 2>&1; then return 0; fi
     /bin/sleep 0.2
   done
-  echo 'Порт 8132 занят другой службой или другим пользователем.' >&2
+  echo 'Port 8132 is in use by another service or user.' >&2
   return 69
 }
 
@@ -42,7 +42,7 @@ register_agent() {
     /bin/sleep 0.35
   done
   if agent_loaded; then return 0; fi
-  printf 'launchctl bootstrap %s (код %d)\n' "$DOMAIN" "$code" >&2
+  printf 'launchctl bootstrap %s (code %d)\n' "$DOMAIN" "$code" >&2
   printf '%s\n' "$err" | /usr/bin/grep -v 're-running the command as root' >&2 || true
   /bin/launchctl print-disabled "$DOMAIN" 2>/dev/null | /usr/bin/grep -F "$LABEL" >&2 || true
   /usr/bin/stat -f 'plist uid=%u mode=%Lp' "$PLIST" >&2 || true
@@ -52,20 +52,20 @@ register_agent() {
 prepare_agent() {
   local pending
   [[ "$BASE" != /Volumes/* && "$BASE" != *"/AppTranslocation/"* ]] || {
-    echo 'Перенесите приложение в «Программы» и откройте его оттуда.' >&2
+    echo 'Move the app to Applications and open it from there.' >&2
     return 66
   }
   mkdir -p "$STATE_BASE/spool" "$STATE_BASE/lib"
   chmod 700 "$STATE_BASE" "$STATE_BASE/spool" "$STATE_BASE/lib"
   cd "$STATE_BASE"
   if /bin/launchctl print system/com.alessia.hp-m1132-printer-app >/dev/null 2>&1; then
-    echo 'Сначала отключите прежнюю системную службу.' >&2
+    echo 'Disable the previous system service first.' >&2
     return 80
   fi
   /bin/cp "$BASE/hp-m1132-printer-app.conf" "$STATE_BASE/hp-m1132-printer-app.conf"
   if [[ "$SESSION" == 1 ]]; then
     if agent_loaded; then
-      echo 'Фоновая служба уже зарегистрирована. Повторите обычную настройку.' >&2
+      echo 'The background service is already registered. Run setup again.' >&2
       return 69
     fi
     check_port

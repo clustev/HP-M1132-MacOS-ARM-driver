@@ -53,7 +53,7 @@ int smb_profile_command(int argc, char **argv) {
     if (argc != 6 || strcmp(argv[1], "--smb-save") ||
         !smb_make_uri(profile.uri, sizeof(profile.uri), argv[3], argv[4]) ||
         strlen(argv[5]) >= sizeof(profile.user) || strpbrk(argv[5], "\r\n\t")) {
-      fputs("Проверь сервер, имя общего принтера и логин Windows.\n", stderr);
+      fputs("Check the server, shared printer name, and Windows username.\n", stderr);
       return 64;
     }
     strcpy(profile.user, argv[5]);
@@ -63,7 +63,7 @@ int smb_profile_command(int argc, char **argv) {
           profile.password[n-1] != '\n' || memchr(profile.password, 0, n) ||
           memchr(profile.password, '\r', n) || memchr(profile.password, '\n', n-1)) {
         smb_clear(&profile, sizeof(profile));
-        fputs("Ввод пароля отменён или пароль недопустим.\n", stderr);
+        fputs("Password entry was cancelled or the password is invalid.\n", stderr);
         return 65;
       }
       profile.password[n-1] = 0;
@@ -86,7 +86,7 @@ int smb_profile_command(int argc, char **argv) {
   smb_clear(&profile, sizeof(profile));
   if (keys) CFRelease(keys);
   if (rc != errSecSuccess) {
-    fprintf(stderr, "Ошибка личной Связки ключей (%d).\n", (int)rc);
+    fprintf(stderr, "Login Keychain error (%d).\n", (int)rc);
     return 74;
   }
   return 0;

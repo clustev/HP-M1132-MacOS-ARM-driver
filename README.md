@@ -2,15 +2,15 @@
 
 HP M1132 Driver provides monochrome printing and flatbed scanning for the **HP LaserJet Professional M1132 MFP** on Macs with Apple silicon. The application, print service, and scanner service run natively on ARM64 without Rosetta or proprietary HP driver software.
 
-[Download the disk image](https://github.com/clustev/HP-M1132-MacOS-ARM-driver/releases/download/v0.16.0-alpha16/HP-M1132-Driver-0.16.0-alpha16.dmg) · [Release notes and checksums](https://github.com/clustev/HP-M1132-MacOS-ARM-driver/releases/tag/v0.16.0-alpha16) · [Source archive](https://github.com/clustev/HP-M1132-MacOS-ARM-driver/releases/download/v0.16.0-alpha16/HP-M1132-Driver-Source-0.16.0-alpha16.tar.gz)
+[Download the disk image](https://github.com/clustev/HP-M1132-MacOS-ARM-driver/releases/latest/download/HP-M1132-Driver-0.17.0-alpha17.dmg) · [Release notes and checksums](https://github.com/clustev/HP-M1132-MacOS-ARM-driver/releases/tag/v0.17.0-alpha17) · [Source archive](https://github.com/clustev/HP-M1132-MacOS-ARM-driver/releases/latest/download/HP-M1132-Driver-Source-0.17.0-alpha17.tar.gz)
 
 | Requirement | Details |
 | --- | --- |
 | Supported device | HP LaserJet Professional M1132 MFP |
 | Hardware | Mac with Apple silicon |
 | Deployment target | macOS 13 Ventura or later |
-| Current release | 0.16.0-alpha16 · Prerelease |
-| Application interface | Russian |
+| Current release | 0.17.0-alpha17 · Prerelease |
+| Application interface | English |
 | Distribution | Disk image containing a self-contained, ad hoc signed application |
 
 ## Connection options
