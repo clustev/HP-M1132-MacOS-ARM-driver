@@ -11,7 +11,7 @@ grep -Fq 'SecureField(' "$SETUP"
 grep -Fq 'DispatchQueue.global(qos: .userInitiated).async' "$SETUP"
 grep -Fq '@MainActor final class SetupModel' "$SETUP"
 grep -Fq 'UInt16(port)' "$SETUP"
-grep -Fq 'IPv6 вводите как [fd00::1].' "$SETUP"
+grep -Fq 'Enter IPv6 as [fd00::1].' "$SETUP"
 if grep -Eq 'display dialog|choose from list|controlTextDidChange:' "$SETUP"; then
   echo 'Unexpected script dialog or per-key callback in Setup' >&2
   exit 1
