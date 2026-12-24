@@ -159,8 +159,8 @@ def run(case):
         elif case != 'restore':
             assert state.read_text() == 'old', case
             assert (d / 'service').read_text().strip() == 'up', case
-        assert (profiles / OLD).exists() != ok, case
-        assert (d / ('saved-' + OLD)).exists() != ok, case
+        assert (profiles / OLD).exists(), case
+        assert (d / ('saved-' + OLD)).exists(), case
         assert (profiles / NEW).exists() == (case in ('disable','auth','guest','paused','first','restore')), case
         assert bool(list(state.parent.glob('*.rollback.*'))) == (case == 'restore'), case
         assert not (state.parent / 'configuring').exists()

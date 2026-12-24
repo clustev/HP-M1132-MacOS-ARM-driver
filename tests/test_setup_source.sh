@@ -19,7 +19,7 @@ fi
 
 grep -Fq 'ep.target,ep.port' "$SETUP"
 grep -Fq '"print-color-mode", NULL, "monochrome"' "$ROOT/macos/queue-state.c"
-grep -Fq '["--test", raster]' "$SETUP"
+grep -Fq '["--queue", queue, "--test", raster]' "$SETUP"
 ! grep -Fq '"/usr/bin/lp"' "$SETUP"
 grep -Fq 'func diagnostics()' "$SETUP"
 grep -Fq 'func printTest()' "$SETUP"

@@ -33,14 +33,29 @@ if [[ "${1:-}" == --offline ]]; then
   OFFLINE=1
   shift
 fi
+DISPLAY_NAME="HP LaserJet M1132"
+MANAGED=0
+QUEUES="$STATE_BASE/lib/queues"
+if [[ "${1:-}" == --queue ]]; then
+  MAC_QUEUE="$2"
+  [[ "$MAC_QUEUE" =~ ^HP_M1132_(USB|RAW|Windows)(_[A-F0-9]{12})?$ || "$MAC_QUEUE" == HP_M1132_Native ]] || exit 64
+  if [[ "$MAC_QUEUE" != HP_M1132_Native ]]; then PRINTER="$MAC_QUEUE"; fi
+  MAC_URI="ipp://localhost:8132/ipp/print/$PRINTER"
+  MANAGED=1
+  shift 2
+fi
 PHYSICAL_URI="${1:-}"
 LOCATION="${2:-HP M1132}"
 
 case "$PHYSICAL_URI" in
-  usb://*|m1132raw://*|--list-usb|--check-idle) ;;
+  usb://*) DISPLAY_NAME="HP LaserJet M1132 USB" ;;
+  m1132raw://*) DISPLAY_NAME="HP LaserJet M1132 RAW" ;;
+  --remove) [[ "$MANAGED" == 1 ]] || exit 64 ;;
+  --list-usb|--discover|--check-idle|--purge) ;;
   --resume) [[ "$SESSION" == 1 && -f "$STATE" ]] || exit 66 ;;
   windows-smb)
     [[ $# == 5 && -n "$3" && -n "$4" ]] || exit 64
+    DISPLAY_NAME="HP LaserJet M1132 ($3)"
     [[ -x /usr/libexec/cups/backend/smb ]] || {
       echo "В macOS отсутствует модуль печати CUPS SMB." >&2
       exit 69
@@ -48,6 +63,29 @@ case "$PHYSICAL_URI" in
     ;;
   *) echo "Unsupported physical URI: $PHYSICAL_URI" >&2; exit 64 ;;
 esac
+
+if [[ "$MAC_QUEUE" =~ _[A-F0-9]{12}$ ]]; then
+  case "$PHYSICAL_URI" in
+    usb://*) DISPLAY_NAME="$DISPLAY_NAME (${MAC_QUEUE: -6})" ;;
+    m1132raw://*) DISPLAY_NAME="$DISPLAY_NAME (${PHYSICAL_URI#*://})" ;;
+    windows-smb) DISPLAY_NAME="$DISPLAY_NAME · $4" ;;
+  esac
+fi
+for field in "$@"; do
+  [[ "$field" != *$'\n'* && "$field" != *$'\r'* && "$field" != *$'\t'* ]] || exit 64
+done
+
+all_idle() (
+  local printers
+  printers="$("$BIN" printers)" || return 75
+  while IFS= read -r PRINTER; do
+    [[ -n "$PRINTER" ]] || continue
+    MAC_QUEUE="$PRINTER"
+    if [[ "$PRINTER" == HP_M1132 ]]; then MAC_QUEUE=HP_M1132_Native; fi
+    [[ -z "$(/usr/bin/lpstat -o "$MAC_QUEUE" 2>/dev/null)" ]] || return 75
+    assert_idle || return 75
+  done <<< "$printers"
+)
 
 wait_service() {
   local i=0
@@ -188,12 +226,12 @@ cleanup() {
   if [[ "$COMMITTED" == 0 && "$keep_profile" == 0 && -n "$SMB_ID" ]]; then
     drop_profile "$SMB_ID"
   fi
-  if [[ "$CUPS_NEW" == 1 && "$COMMITTED" == 0 && "$("$QUEUE_STATE")" == enabled ]]; then
+  if [[ "$CUPS_NEW" == 1 && "$COMMITTED" == 0 && "$(queue_state)" == enabled ]]; then
     /usr/sbin/lpadmin -x "$MAC_QUEUE" || echo "Check macOS queue cleanup." >&2
   fi
   release_cups_gate
   if [[ "$LOCKED" == 1 ]]; then
-    /bin/rm -f "$STATE.stage.$$" "$STATE.restore.$$" "$LOCK/pid"
+    /bin/rm -f "$STATE.stage.$$" "$STATE.restore.$$" "$LOCK/pid" "$LOCK/icon.ppd" "$LOCK/record"
     /bin/rmdir "$LOCK"
   fi
   if [[ -n "$PENDING_PLIST" ]]; then /bin/rm -f "$PENDING_PLIST"; fi
@@ -221,7 +259,7 @@ restore_snapshot() {
   /bin/mv -f "$STATE.restore.$$" "$STATE" || return 1
   /usr/bin/cmp -s "$backup" "$STATE" || return 1
   restart_service || return 1
-  queue_exists || { echo "Rollback state loaded, but $PRINTER is missing." >&2; return 1; }
+  "$BIN" printers >/dev/null || return 1
 }
 
 recover_interrupted_transaction() {
@@ -261,14 +299,56 @@ if [[ "$PHYSICAL_URI" == --check-idle ]]; then
   STEP="Проверка очереди"
   [[ -z "$(/usr/bin/lpstat -o "$MAC_QUEUE" 2>/dev/null)" ]] || exit 75
   /usr/bin/nc -z -G 1 localhost 8132 >/dev/null 2>&1 || exit 0
-  assert_idle || exit 75
+  if [[ "$MANAGED" == 1 ]]; then queue_exists && assert_idle || exit 75; else all_idle || exit 75; fi
   exit 0
+fi
+if [[ "$PHYSICAL_URI" == --purge ]]; then
+  mkdir -p "$STATE_BASE/lib"
+  /bin/mkdir "$LOCK" || exit 75
+  LOCKED=1
+  if agent_loaded; then all_idle || exit 75; fi
+  pending_queues=()
+  legacy_seen=0
+  for record in "$QUEUES"/HP_M1132_* "$QUEUES/HP_M1132_Native"; do
+    if [[ "$record" == "$QUEUES/HP_M1132_Native" && -f "$record" && "${legacy_seen:-0}" == 1 ]]; then continue; fi
+    if [[ "$record" == "$QUEUES/HP_M1132_Native" ]]; then legacy_seen=1; fi
+    MAC_QUEUE="${record##*/}"
+    [[ "$MAC_QUEUE" =~ ^HP_M1132_(USB|RAW|Windows)(_[A-F0-9]{12})?$ || "$MAC_QUEUE" == HP_M1132_Native ]] || continue
+    current="$(queue_state)"
+    [[ "$current" != missing ]] || continue
+    jobs="$(/usr/bin/lpstat -o "$MAC_QUEUE")"
+    [[ -z "$jobs" ]] || exit 75
+    pending_queues+=("$MAC_QUEUE")
+  done
+  for MAC_QUEUE in "${pending_queues[@]:-}"; do
+    [[ -n "$MAC_QUEUE" ]] || continue
+    admin_queue remove -x "$MAC_QUEUE"
+  done
+  if agent_loaded; then /bin/launchctl bootout "$TARGET"; fi
+  for marker in "$PROFILES"/*; do
+    [[ -f "$marker" ]] || continue
+    drop_profile "${marker##*/}"
+  done
+  /bin/rm -f "$PLIST"
+  /bin/rm -rf "$STATE_BASE"
+  LOCKED=0
+  exit 0
+fi
+if [[ "$PHYSICAL_URI" == --discover ]]; then
+  if /usr/bin/nc -z -G 1 localhost 8132 >/dev/null 2>&1; then
+    cd "$STATE_BASE"
+    "$BIN" devices -o verbose | /usr/bin/awk '/^usb:\/\// {u=$0;next} /^[^[:space:]]/ {u=""} /M1132/ && u!="" {print u;u=""}'
+    exit 0
+  fi
+  SESSION=1
+  PHYSICAL_URI=--list-usb
 fi
 STEP="Запуск фоновой службы"
 prepare_agent
 if [[ "$PHYSICAL_URI" == --resume ]]; then
   start_service
-  queue_exists || exit 77
+  printers="$("$BIN" printers)"
+  [[ -n "$printers" ]] || exit 77
   exit 0
 fi
 
@@ -297,6 +377,20 @@ STEP="Запуск локальной службы PAPPL на порту 8132"
 start_service
 STEP="Восстановление предыдущей настройки"
 recover_interrupted_transaction
+old_id=""
+if [[ "$MANAGED" == 1 ]]; then
+  mkdir -p "$QUEUES"
+  record="$QUEUES/$MAC_QUEUE"
+  if [[ -f "$record" ]]; then old_id="$(/usr/bin/sed -n '5p' "$record")"
+  elif [[ "$PRINTER" == HP_M1132 && -f "$STATE" ]]; then
+    old_id="$(/usr/bin/sed -n 's|^<Printer .*name="HP_M1132".*uri="m1132smb://localhost/\([A-Fa-f0-9-]*\)".*|\1|p' "$STATE")"
+  fi
+fi
+if [[ "$PHYSICAL_URI" == usb://* ]]; then
+  STEP="Принтер не найден. Проверьте USB-кабель и питание"
+  devices="$("$BIN" devices -o verbose)"
+  /usr/bin/grep -Fxq "$PHYSICAL_URI" <<< "$devices" || exit 69
+fi
 if [[ "$PHYSICAL_URI" == windows-smb ]]; then
   STEP="Сохранение профиля Windows в Связке ключей"
   prepare_profile "$3" "$4" "$5"
@@ -305,14 +399,14 @@ fi
 
 # Existing front-end queues have a fixed URI. Preserve their options and
 # original enabled state. Refuse to overwrite an unrelated printer.
-STEP="Запрос очереди HP_M1132_Native в CUPS"
+STEP="Запрос очереди $MAC_QUEUE в CUPS"
 [[ -x "$QUEUE_STATE" ]] || { echo "Не установлен модуль проверки очереди." >&2; exit 66; }
 HAVE_MAC=0
 # A request wakes a socket-activated cupsd. Retry a transient connection
 # failure, but never treat it as permission to overwrite an existing queue.
 read_queue_state() {
   local result rc
-  if result="$("$QUEUE_STATE" 2>&1)"; then
+  if result="$(queue_state 2>&1)"; then
     printf '%s\n' "$result"
     return 0
   else
@@ -320,7 +414,7 @@ read_queue_state() {
   fi
   if [[ "$rc" == 69 ]]; then
     /bin/sleep 0.5
-    "$QUEUE_STATE"
+    queue_state
   else
     printf '%s\n' "$result" >&2
     return "$rc"
@@ -329,7 +423,11 @@ read_queue_state() {
 queue_info="$(read_queue_state)"
 case "$queue_info" in
   missing) ;;
-  paused) HAVE_MAC=1 ;;
+  paused)
+    HAVE_MAC=1
+    jobs="$(/usr/bin/lpstat -o "$MAC_QUEUE")"
+    [[ -z "$jobs" ]] || exit 75
+    ;;
   enabled)
     HAVE_MAC=1
     STEP="Приостановка очереди macOS"
@@ -348,7 +446,7 @@ esac
 
 STEP="Проверка заданий PAPPL"
 if queue_exists; then
-  assert_idle || exit 75
+  all_idle || exit 75
 
   # Quiesce PAPPL before taking the rollback copy. This flushes any pending
   # state update and gives us a coherent snapshot rather than racing its writer.
@@ -388,15 +486,32 @@ if queue_exists; then
     exit 72
   fi
 
-  if ! add_physical_queue; then
-    exit 76
+  if [[ "$PHYSICAL_URI" != --remove ]]; then
+    if ! add_physical_queue; then
+      exit 76
+    fi
   fi
 else
   [[ $? == 1 ]] || exit 70
-  add_physical_queue
-  FIRST_ADD=1
+  if [[ "$PHYSICAL_URI" != --remove ]]; then
+    add_physical_queue
+    FIRST_ADD=1
+  fi
 fi
 
+if [[ "$PHYSICAL_URI" == --remove ]]; then
+  if [[ "$HAVE_MAC" == 1 ]]; then
+    jobs="$(/usr/bin/lpstat -o "$MAC_QUEUE")"
+    [[ -z "$jobs" ]] || exit 75
+    admin_queue remove -x "$MAC_QUEUE"
+  fi
+  CUPS_GATED=0
+  if [[ -n "$BACKUP" ]]; then /bin/rm -f "$BACKUP"; fi
+  TRANSACTION_OPEN=0 COMMITTED=1 STOPPED=0
+  /bin/rm -f "$record"
+  if [[ -n "$old_id" ]]; then drop_profile "$old_id"; fi
+  exit 0
+fi
 if [[ -f "$LOCK/probe" ]]; then
   STEP="Проверка сети из службы печати"
   /bin/rm -f "$LOCK/probe"
@@ -425,22 +540,26 @@ fi
 STEP="Проверка созданной очереди macOS"
 verified="$(read_queue_state)"
 [[ "$verified" == enabled || "$verified" == paused ]] || {
-  echo "CUPS не подтвердил создание HP_M1132_Native." >&2
+  echo "CUPS не подтвердил создание $MAC_QUEUE." >&2
   exit 73
 }
+if [[ "$MANAGED" == 1 ]]; then
+  if [[ "$HAVE_MAC" == 1 ]]; then
+    admin_queue rename -p "$MAC_QUEUE" -D "$DISPLAY_NAME"
+  fi
+  install_icon || echo "Не удалось обновить значок принтера." >&2
+  printf '%s\n' "$1" "${3:-}" "${4:-}" "$DISPLAY_NAME" "$SMB_ID" > "$LOCK/record"
+fi
 if [[ "$CUPS_GATED" == 1 ]]; then
   STEP="Возобновление очереди macOS"
   /usr/sbin/cupsenable "$MAC_QUEUE"
   CUPS_GATED=0
 fi
+if [[ "$MANAGED" == 1 ]]; then /bin/mv -f "$LOCK/record" "$record"; fi
 if [[ "$TRANSACTION_OPEN" == 1 ]]; then
   /bin/rm -f "$BACKUP"
 fi
 TRANSACTION_OPEN=0 COMMITTED=1 STOPPED=0
 release_cups_gate
-for marker in "$PROFILES"/*; do
-  [[ -f "$marker" && ! -L "$marker" ]] || continue
-  old_id="${marker##*/}"
-  if [[ "$old_id" != "$SMB_ID" ]]; then drop_profile "$old_id" || true; fi
-done
+if [[ -n "$old_id" && "$old_id" != "$SMB_ID" ]]; then drop_profile "$old_id" || true; fi
 exit 0
