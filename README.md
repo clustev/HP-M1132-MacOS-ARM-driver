@@ -2,14 +2,14 @@
 
 HP M1132 Driver provides monochrome printing and flatbed scanning for the **HP LaserJet Professional M1132 MFP** on Macs with Apple silicon. The application, print service, and scanner service run natively on ARM64 without Rosetta or proprietary HP driver software.
 
-[Download the disk image](https://github.com/clustev/HP-M1132-MacOS-ARM-driver/releases/latest/download/HP-M1132-Driver-0.17.0-alpha17.dmg) · [Release notes and checksums](https://github.com/clustev/HP-M1132-MacOS-ARM-driver/releases/tag/v0.17.0-alpha17) · [Source archive](https://github.com/clustev/HP-M1132-MacOS-ARM-driver/releases/latest/download/HP-M1132-Driver-Source-0.17.0-alpha17.tar.gz)
+[Download the disk image](https://github.com/clustev/HP-M1132-MacOS-ARM-driver/releases/latest/download/HP-M1132-Driver-1.0.0.dmg) · [Release notes and checksums](https://github.com/clustev/HP-M1132-MacOS-ARM-driver/releases/tag/v1.0.0) · [Source archive](https://github.com/clustev/HP-M1132-MacOS-ARM-driver/releases/latest/download/HP-M1132-Driver-Source-1.0.0.tar.gz)
 
 | Requirement | Details |
 | --- | --- |
 | Supported device | HP LaserJet Professional M1132 MFP |
 | Hardware | Mac with Apple silicon |
 | Deployment target | macOS 13 Ventura or later |
-| Current release | 0.17.0-alpha17 · Prerelease |
+| Current release | 1.0.0 · Stable |
 | Application interface | English |
 | Distribution | Disk image containing a self-contained, ad hoc signed application |
 
@@ -148,7 +148,7 @@ Both services run as per-user LaunchAgents. They can remain active after the app
 
 ## Verification and known limitations
 
-Physical testing on Apple silicon with macOS 27.3 confirmed RGB scanning at 150 dpi and grayscale scanning at 300 dpi through ImageCaptureCore. Direct eSCL testing also confirmed black-and-white scanning at 600 dpi. The [release audit](RELEASE_AUDIT.md) identifies the checks performed specifically for alpha16.
+Physical testing on Apple silicon with macOS 27.3 confirmed RGB scanning at 150 dpi and grayscale scanning at 300 dpi through ImageCaptureCore. Direct eSCL testing also confirmed black-and-white scanning at 600 dpi. The [release audit](RELEASE_AUDIT.md) summarizes the checks performed for this release.
 
 Compatibility with macOS 28 has not been verified. Separate testing of the Image Capture and Preview interfaces, concurrent printing and scanning, and USB disconnection during an active scan remains outstanding. The driver does not report toner levels or provide automatic duplex printing.
 

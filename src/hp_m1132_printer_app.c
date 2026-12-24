@@ -25,7 +25,7 @@
 #include "smb.h"
 
 #ifndef VERSION
-#  define VERSION "0.13.0-alpha13"
+#  define VERSION "1.0.0"
 #endif
 #if CUPS_VERSION_MAJOR < 3
 #  define cups_page_header_t cups_page_header2_t
