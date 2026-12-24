@@ -99,7 +99,7 @@ final class USBScanner {
         while off + 2 <= total {
             let len = Int(config.load(fromByteOffset: off, as: UInt8.self))
             let type = config.load(fromByteOffset: off + 1, as: UInt8.self)
-            guard len >= 2 else { break }
+            guard len >= 2, len <= total - off else { throw ScanError(description: "invalid USB descriptor") }
             if type == 4 && len >= 4 {          // interface descriptor
                 inInterface = config.load(fromByteOffset: off + 2, as: UInt8.self) == number
                     && config.load(fromByteOffset: off + 3, as: UInt8.self) == 0
@@ -306,6 +306,9 @@ func scan(_ p: ScanParams, cancel: CancelToken) throws -> RawImage {
     // area, 24 colour type (1 colour, 0 grey; black & white is grey + threshold).
     // The firmware overstates the glass length, so clamp to the real glass.
     let maxRight = min(v[23], glassRight), maxBottom = min(v[22], glassBottom)
+    guard v[21] < maxRight, v[20] < maxBottom else {
+        throw ScanError(description: "invalid scanner bounds")
+    }
     func toHundredths(_ value: UInt32) -> UInt32 { (value + 1) / 3 }
     v[3] = p.dpi
     v[17] = min(v[21] + toHundredths(p.left), maxRight - 1)
@@ -346,6 +349,9 @@ func scan(_ p: ScanParams, cancel: CancelToken) throws -> RawImage {
         guard be32(h, 0) == magic else { throw ScanError(description: "lost sync with the scanner") }
         let id = be32(h, 4)
         let len = Int(be32(h, 20))
+        guard len <= 16 * 1024 * 1024, id != 0x05 || len >= 24 else {
+            throw ScanError(description: "invalid scanner packet length")
+        }
         let body = len > 0 ? try s.read(len, timeout: 60) : Data()
 
         switch id {
@@ -354,6 +360,7 @@ func scan(_ p: ScanParams, cancel: CancelToken) throws -> RawImage {
             guard be32(body, 12) == 1, (type == 10 && channels == 3) || (type == 6 && channels == 1) else {
                 throw ScanError(description: "unexpected image data type \(type)")
             }
+            guard stride > 0, stride <= 8192 else { throw ScanError(description: "invalid scanner stride") }
             if stride < width {                       // firmware rounds rows to 16 px
                 guard pixels.isEmpty else { throw ScanError(description: "row width changed mid-scan") }
                 width = stride
@@ -364,6 +371,9 @@ func scan(_ p: ScanParams, cancel: CancelToken) throws -> RawImage {
             // grey as one line.
             let rowBytes = stride * channels
             let whole = carry.count / rowBytes
+            guard pixels.count + whole * width * channels <= (rows + 64) * width * channels else {
+                throw ScanError(description: "too many scanner rows")
+            }
             var out = [UInt8](repeating: 0, count: whole * width * channels)
             carry.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
                 for y in 0..<whole {
@@ -384,6 +394,7 @@ func scan(_ p: ScanParams, cancel: CancelToken) throws -> RawImage {
             open = false
             if cancel.cancelled { throw ScanError(description: "cancelled") }
             let got = min(pixels.count / (width * channels), rows)
+            guard got > 0 else { throw ScanError(description: "empty scan") }
             pixels.removeSubrange((got * width * channels)...)
             return RawImage(width: width, height: got, channels: channels, dpi: Int(p.dpi),
                             requestedWidth: requestedWidth, requestedHeight: requestedHeight, pixels: pixels)
@@ -686,7 +697,6 @@ func respond(_ c: NWConnection, _ code: Int, _ reason: String, type: String? = n
 }
 
 func handle(_ r: Request, _ c: NWConnection) {
-    log("\(c.endpoint) \(r.method) \(r.path) \(r.headers["user-agent"] ?? "")")
     let xml = "text/xml"
     let parts = r.path.split(separator: "/").map(String.init)   // ["eSCL", ...]
     guard parts.first == "eSCL" else { return respond(c, 404, "Not Found") }
@@ -788,7 +798,9 @@ var probeOnly = false
 var args = CommandLine.arguments.dropFirst().makeIterator()
 while let a = args.next() {
     switch a {
-    case "--port": port = args.next().flatMap(UInt16.init) ?? port
+    case "--port":
+        guard let value = args.next().flatMap(UInt16.init), value > 0 else { exit(64) }
+        port = value
     case "--simulate": simulateScans = true; serviceName = "HP LaserJet M1132 MFP USB (prototype test)"
     case "--probe": probeOnly = true
     default:

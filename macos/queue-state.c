@@ -84,8 +84,9 @@ static int send_test(const char *file) {
   ippDelete(request);
   char buf[65536];
   while (left && status == HTTP_STATUS_CONTINUE) {
-    size_t n = fread(buf, 1, left < sizeof(buf) ? left : sizeof(buf), fp);
-    if (!n) break;
+    size_t chunk = left < sizeof(buf) ? left : sizeof(buf);
+    size_t n = fread(buf, 1, chunk, fp);
+    if (n != chunk || ferror(fp)) break;
     status = cupsWriteRequestData(http, buf, n);
     left -= n;
   }

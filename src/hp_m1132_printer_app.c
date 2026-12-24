@@ -674,6 +674,7 @@ static bool wait_encoder(pid_t pid, int timeout_seconds, int *status) {
   int ticks = timeout_seconds * 10;
   while (ticks-- > 0) {
     pid_t r = waitpid(pid, status, WNOHANG);
+    if (r < 0 && errno == EINTR) continue;
     if (r == pid) return true;
     if (r < 0) return false;
     usleep(100000);
@@ -682,7 +683,7 @@ static bool wait_encoder(pid_t pid, int timeout_seconds, int *status) {
   usleep(200000);
   if (waitpid(pid, status, WNOHANG) == pid) return false;
   kill(pid, SIGKILL);
-  waitpid(pid, status, 0);
+  while (waitpid(pid, status, 0) < 0 && errno == EINTR) {}
   return false;
 }
 

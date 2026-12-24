@@ -1,3 +1,12 @@
+# История изменений
+
+## 0.16.0-alpha16
+
+- Сканер проверяет размер USB-пакетов, границы области, длину строки и наличие изображения. Некорректный ответ устройства завершает задание с ошибкой.
+- Устаревший ответ службы больше не перезаписывает состояние после переключения сканера. Диагностика и удаление учитывают путь установки приложения.
+- Пробная страница отслеживается в исходной очереди. Исправлены обработка неполного чтения растра и освобождение ресурсов при ошибках сборки.
+- Исправлен выбор папки в тесте ImageCaptureCore. На физическом M1132 подтверждён скан в оттенках серого при 300 DPI, 2480×3508 пикселей.
+
 ## 0.15.0-alpha15
 
 - Добавлено нативное USB-сканирование M1132 через eSCL/AirScan. Служба и watcher собираются только для ARM64, запускаются отдельным пользовательским LaunchAgent и не используют HP Scanner module или Rosetta.
@@ -42,8 +51,6 @@
 - Support explicit TCP ports, default 9100. Add test printing and log diagnostics to the compact SwiftUI window.
 - Ship a drag-install DMG. Run the engine in a user LaunchAgent and use the user keychain. Keep privileged operations limited to disabling the prior system service and a fallback for CUPS queue creation.
 - Verify a mounted, copied app and a loopback RAW print on macOS.
-
-# Changelog
 
 ## 0.8.0-alpha8
 

@@ -89,6 +89,7 @@ XML
   location="$(awk 'tolower($1)=="location:" {gsub("\\r", "", $2); print $2}' "$BUILD/headers-$extension.txt")"
   [[ "$location" == /eSCL/ScanJobs/* ]]
   curl -fsS "http://127.0.0.1:$PORT$location/NextDocument" -o "$BUILD/test.$extension"
+  [[ "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT$location/NextDocument")" == 404 ]]
 done
 python3 - "$BUILD/test.png" "$BUILD/test.pdf" <<'PY'
 import sys
@@ -97,7 +98,7 @@ assert open(sys.argv[2], "rb").read(5) == b"%PDF-"
 PY
 
 rm -f "$OUT/m1132-airscan-probe.jpeg"
-"$BUILD/test-scanner-discovery" --scan --prototype-test "$OUT"
+"$BUILD/test-scanner-discovery" --scan --prototype-test --dpi 150 --mode rgb "$OUT"
 [[ -s "$OUT/m1132-airscan-probe.jpeg" ]]
 sips -g pixelWidth -g pixelHeight "$OUT/m1132-airscan-probe.jpeg" | grep -Eq 'pixelWidth: 1240'
 sips -g pixelWidth -g pixelHeight "$OUT/m1132-airscan-probe.jpeg" | grep -Eq 'pixelHeight: 1754'

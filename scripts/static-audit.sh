@@ -20,6 +20,8 @@ for file in "$BUILD" "$ROOT/scripts/static-audit.sh" "$ROOT/scripts/deep-audit.s
   bash -n "$file"
 done
 bash -n "$AGENT"
+bash -n "$ROOT/macos/scanner-agent.sh"
+bash -n "$ROOT/tests/test_scanner_airscan.sh"
 python3 - "$PLIST" <<'PY'
 import plistlib,sys
 plistlib.load(open(sys.argv[1],'rb'))

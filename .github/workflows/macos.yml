@@ -49,9 +49,10 @@ jobs:
           "$app/Contents/MacOS/HP-M1132-Driver" --self-test
           python3 tests/test_macos.py "$app/Contents/Resources/Engine"
           version="$(cat VERSION)"
-          tar -czf "dist/HP-M1132-Driver-Source-$version.tar.gz" -C "$GITHUB_WORKSPACE" \
-            Makefile VERSION LICENSE README.md THIRD_PARTY.md CHANGELOG.md RELEASE_AUDIT.md \
+          git archive --format=tar.gz -o "dist/HP-M1132-Driver-Source-$version.tar.gz" HEAD -- \
+            Makefile VERSION LICENSE README.md THIRD_PARTY.md CHANGELOG.md RELEASE_AUDIT.md RELEASE_NOTES.md .gitignore \
             "Build and Install.command" src scripts macos scanner tests .github
+          cp RELEASE_NOTES.md dist/
           cd dist
           shasum -a 256 *.dmg *.tar.gz > SHA256SUMS.txt
           cp ../VERSION .
@@ -63,6 +64,7 @@ jobs:
             dist/*.tar.gz
             dist/SHA256SUMS.txt
             dist/VERSION
+            dist/RELEASE_NOTES.md
           if-no-files-found: error
   release:
     needs: package
@@ -89,4 +91,4 @@ jobs:
           fi
           gh release create "v$version" "HP-M1132-Driver-$version.dmg" "HP-M1132-Driver-Source-$version.tar.gz" SHA256SUMS.txt \
             --target "$GITHUB_SHA" --prerelease --title "HP M1132 Driver $version" \
-            --notes "macOS 13+ on Apple Silicon. Replace the app in Applications and open it. Enable scanner support in the USB tab to expose the M1132 through native ARM64 eSCL/AirScan to Image Capture and Preview; no Rosetta or HP Scanner module is used by the new service. Existing legacy HP scanner modules can appear as a second entry and are not changed automatically. Allow local network access when asked. Printing keeps its existing USB, RAW TCP and Windows paths. The test button submits one full-size A4 raster directly to the local driver. Ad-hoc signed, not notarized. Physical scan quality and macOS 28 require manual verification."
+            --notes-file RELEASE_NOTES.md

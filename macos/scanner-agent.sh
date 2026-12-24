@@ -13,7 +13,7 @@ URL="http://127.0.0.1:18132/eSCL/ScannerStatus"
 LEGACY_SCANNER="/Library/Image Capture/Devices/HP M1130_M1210 Scanner.app"
 
 loaded() { /bin/launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
-usb_present() { /usr/sbin/ioreg -p IOUSB -l -w 0 2>/dev/null | /usr/bin/grep -Fq 'HP LaserJet Professional M1132 MFP'; }
+usb_present() { /usr/sbin/ioreg -p IOUSB -l -w 0 2>/dev/null | /usr/bin/grep -F 'HP LaserJet Professional M1132 MFP' >/dev/null; }
 
 enable() {
   [[ "$BASE" != /Volumes/* && "$BASE" != *"/AppTranslocation/"* ]] || {
@@ -61,9 +61,8 @@ disable() {
 
 status() {
   if ! loaded; then echo "stopped"; return 0; fi
-  if /usr/bin/nc -z -G 1 127.0.0.1 18132 >/dev/null 2>&1; then
-    local response
-    response="$(/usr/bin/curl -fsS --max-time 2 "$URL" 2>/dev/null || true)"
+  local response
+  if response="$(/usr/bin/curl -q --noproxy '*' -fsS --max-time 2 "$URL" 2>/dev/null)"; then
     if [[ "$response" == *"<pwg:State>Processing</pwg:State>"* ]]; then
       echo "scanning"
     elif [[ "$response" == *"<pwg:State>Idle</pwg:State>"* ]]; then
@@ -72,6 +71,9 @@ status() {
       echo "error"
       return 1
     fi
+  elif /usr/bin/tail -n 1 "$STATE/scanner.log" 2>/dev/null | /usr/bin/grep -E 'restart limit reached|could not start|watcher failed' >/dev/null; then
+    echo "error"
+    return 1
   elif usb_present; then
     echo "starting"
   else

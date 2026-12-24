@@ -31,7 +31,7 @@ final class ScannerBrowser: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
         let name = device.name ?? "?"
         log("DEVICE: \(name) type=\(device.type.rawValue) transport=\(device.transportType ?? "?") moreComing=\(moreComing)")
         guard device.type.rawValue & ICDeviceTypeMask.scanner.rawValue != 0,
-              name.contains(expectedName), let scanner = device as? ICScannerDevice else { return }
+              !found, name == expectedName, let scanner = device as? ICScannerDevice else { return }
         found = true
         scanner.delegate = self
         scanner.requestOpenSession()
@@ -78,8 +78,14 @@ final class ScannerBrowser: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
 }
 
 let scanRequested = CommandLine.arguments.contains("--scan")
-let outputDirectory = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first(where: { !$0.hasPrefix("--") }) ?? NSTemporaryDirectory())
-let expectedName = CommandLine.arguments.contains("--prototype-test") ? "prototype test" : "HP LaserJet M1132"
+var arguments = CommandLine.arguments.dropFirst().makeIterator()
+var destination: String?
+while let arg = arguments.next() {
+    if arg == "--dpi" || arg == "--mode" { guard arguments.next() != nil else { exit(64) } }
+    else if !arg.hasPrefix("--") { destination = arg }
+}
+let outputDirectory = URL(fileURLWithPath: destination ?? NSTemporaryDirectory(), isDirectory: true)
+let expectedName = CommandLine.arguments.contains("--prototype-test") ? "HP LaserJet M1132 MFP USB (prototype test)" : "HP LaserJet M1132 MFP USB"
 func option(_ name: String, default fallback: String) -> String {
     guard let index = CommandLine.arguments.firstIndex(of: name), index + 1 < CommandLine.arguments.count else {
         return fallback

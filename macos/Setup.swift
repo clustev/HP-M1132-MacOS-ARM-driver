@@ -111,7 +111,7 @@ final class PrintSession {
 
     func start(_ args: [String], password: String?) async -> Reply {
         await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async { [self] in
+            DispatchQueue.global(qos: .userInitiated).async { [process, input] in
                 let output = Pipe()
                 process.executableURL = URL(fileURLWithPath: Commands.helper)
                 process.arguments = ["--session"] + args
@@ -151,7 +151,7 @@ final class PrintSession {
     func stop() async {
         close()
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            DispatchQueue.global().async { [self] in
+            DispatchQueue.global().async { [process] in
                 process.waitUntilExit()
                 done.resume()
             }
@@ -555,9 +555,14 @@ struct Installed: Identifiable {
         }
     }
 
+    private var scannerRevision = 0
     func refreshScannerStatus() async {
+        guard !scannerBusy else { return }
+        scannerRevision += 1
+        let revision = scannerRevision
         let result = await Commands.run(Commands.scannerHelper, ["status"], timeout: 5)
         let legacy = await Commands.run(Commands.scannerHelper, ["legacy-module"], timeout: 3)
+        guard revision == scannerRevision, !scannerBusy else { return }
         scannerLegacyModule = legacy.text == "present"
         switch result.text {
         case "ready": scannerStatus = "Сканер готов"
@@ -576,6 +581,7 @@ struct Installed: Identifiable {
 
     func setScannerEnabled(_ enabled: Bool) {
         guard !scannerBusy else { return }
+        scannerRevision += 1
         scannerBusy = true
         scannerStatus = enabled ? "Запускаю службу…" : "Останавливаю службу…"
         Task {
@@ -595,6 +601,7 @@ struct Installed: Identifiable {
 
     func restartScanner() {
         guard scannerEnabled, !scannerBusy else { return }
+        scannerRevision += 1
         scannerBusy = true
         scannerStatus = "Перезапускаю службу…"
         Task {
@@ -892,13 +899,14 @@ struct Installed: Identifiable {
         committing = true
         busy = true
         failed = false
+        let testQueue = active
         message = "Отправляю страницу…"
         Task {
             defer { committing = false; busy = false }
             guard let page = Bundle.main.path(forResource: "TestPage", ofType: "pwg") else {
                 fail("Не найден файл пробной страницы"); return
             }
-            let result = await TestPrint.send(page, queue: active)
+            let result = await TestPrint.send(page, queue: testQueue)
             lastTest = ProcessInfo.processInfo.systemUptime
             guard result.code == 0, let id = Int(result.text) else {
                 fail(result.text.isEmpty ? "Проверьте очередь перед повтором" : result.explanation)
@@ -910,7 +918,7 @@ struct Installed: Identifiable {
             // only and never resubmit on timeout or a missing log entry.
             for _ in 0..<12 {
                 let state = await Commands.run(Commands.bin + "hp-m1132-queue-state",
-                    ["--queue", active, "--job", String(id)], timeout: 4)
+                    ["--queue", testQueue, "--job", String(id)], timeout: 4)
                 if state.text == "done" { message = "Передано на печать"; return }
                 if state.text == "failed" { fail("Задание не выполнено. Проверьте диагностику."); return }
                 try? await Task.sleep(nanoseconds: 550_000_000)

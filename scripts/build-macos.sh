@@ -254,7 +254,7 @@ STAGE="$APP/Contents/Resources/Engine"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$STAGE/bin" "$STAGE/Resources/bin" "$STAGE/Resources/cups" \
   "$STAGE/Resources/src" "$STAGE/Resources/licenses" "$STAGE/lib"
-cp "$ROOT/macos/agent.sh" "$ROOT/macos/hp-m1132-printer-app.conf" "$ROOT/macos/scanner-agent.sh" "$STAGE/"
+cp "$ROOT/macos/agent.sh" "$ROOT/macos/hp-m1132-printer-app.conf" "$STAGE/"
 cp "$ROOT/macos/com.alessia.hp-m1132-printer-app.plist" "$STAGE/agent.plist"
 cp "$ROOT/macos/com.alessia.hp-m1132-scanner.plist" "$STAGE/scanner-agent.plist"
 plutil -insert EnvironmentVariables.M1132_BUILD -string "$VERSION" "$STAGE/agent.plist"
@@ -332,6 +332,8 @@ audit_macho() {
 }
 
 audit_macho "$STAGE/bin/hp-m1132-printer-app"
+audit_macho "$STAGE/bin/m1132-escl"
+audit_macho "$STAGE/bin/m1132-usb-watcher"
 for dylib in "$STAGE"/lib/*.dylib; do
   [[ -e "$dylib" ]] || continue
   audit_macho "$dylib"

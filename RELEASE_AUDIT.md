@@ -1,13 +1,13 @@
-# Alpha11 release checks
+# Аудит 0.16.0-alpha16
 
-The build uses macOS 15 arm64. See the GitHub Actions run for each commit for actual results.
+| Область | Метод и результат |
+| --- | --- |
+| C-код печати, CUPS, Bonjour и генератор растра | Повторный запуск Clang Analyzer после исправлений прошёл без предупреждений. Модули параметров, RAW URI и записи проверены с ASan и UBSan. |
+| Печать и настройка | Прошли проверки USB, RAW, SMB, отмены и отката, включая 31 сценарий настройки. Проверена геометрия пробного листа и 11 градаций серого. |
+| SwiftUI и фоновые службы | Интерфейс собран для ARM64. Проверены сценарии оболочки и настройки служб. Сборка в Actions дополнительно запускает интерфейс и проверяет копию приложения из DMG. |
+| AirScan | На симуляторе проверены Bonjour, XML, PNG, PDF, JPEG, отклонение 1200 DPI и запрет повторного получения страницы. |
+| Физическое МФУ | macOS 27.3, Apple Silicon. Через ImageCaptureCore получен JPEG 2480×3508 при 300 DPI в оттенках серого. Проверены режим по журналу и размеры файла. Временный файл удалён. |
 
-- SwiftUI mode changes and field editing, invalid SMB configuration and custom TCP port bounds.
-- Transport, cancellation, rollback, profile and CUPS failure tests. Static analysis and ASan/UBSan for portable modules.
-- Verify app signing and mount the DMG. Exercise the copied app after ejecting the volume.
-- Exercise a disabled LaunchAgent and foreground setup, resume, printing, reconfiguration and shutdown.
-- Configure a local agent, check strict IPP validation with standard and invalid modes, capture the test page and a default RGB PDF on an ephemeral loopback port and reconfigure.
+## Границы проверки
 
-The macOS runner checks a zero-payload TCP preflight, one test document with a two-copy queue default, and the final encoded page/copy records. Loopback does not trigger a Local Network privacy alert.
-
-Manual checks still required on the target Mac include first launch and permission prompts, a real upgrade, PDF printing from a graphical application, USB and Windows SMB. A RAW write cannot confirm physical delivery.
+На alpha16 отдельно не проверялись печать на бумаге, реальный сервер Windows, интерфейсы «Просмотра» и «Захвата изображений», одновременная печать и сканирование, отключение кабеля во время задания и выход из сна. macOS 28 не проверена. Статический анализ и тесты не исключают ошибок в непроверенных сценариях.
