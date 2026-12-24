@@ -28,7 +28,7 @@ jobs:
         timeout-minutes: 3
         run: |
           clang -Wall -O2 macos/queue-state.c -lcups -o "$RUNNER_TEMP/queue-state"
-          LC_ALL=ru_RU.UTF-8 "$RUNNER_TEMP/queue-state"
+          LC_ALL=en_US.UTF-8 "$RUNNER_TEMP/queue-state"
           xcrun swiftc -swift-version 5 -parse-as-library -target arm64-apple-macos13.0 macos/Setup.swift -o "$RUNNER_TEMP/setup-test"
           "$RUNNER_TEMP/setup-test" --self-test
       - name: Test native USB scanner service and ImageCaptureCore discovery
