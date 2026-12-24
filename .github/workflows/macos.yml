@@ -1,0 +1,71 @@
+name: Build HP M1132 Driver
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - VERSION
+      - src/**
+      - scripts/**
+      - macos/**
+      - tests/**
+      - Makefile
+      - .github/workflows/macos.yml
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify arm64 installer
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          ./scripts/build-macos.sh
+          cd dist
+          pkg="HP-M1132-Driver-$(cat ../VERSION).pkg"
+          pkgutil --expand-full "$pkg" "$RUNNER_TEMP/expanded"
+          test -x "$RUNNER_TEMP/expanded/Payload/Applications/HP M1132 Driver.app/Contents/MacOS/applet"
+          test -s "$RUNNER_TEMP/expanded/Payload/Library/PrinterApplications/HP-M1132/Resources/WindowsPassword.scpt"
+          shasum -a 256 "$pkg" > SHA256SUMS.txt
+          cp ../VERSION .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: |
+            dist/*.pkg
+            dist/SHA256SUMS.txt
+            dist/VERSION
+          if-no-files-found: error
+  release:
+    needs: package
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64
+      - name: Publish new prerelease without overwriting existing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(cat VERSION)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha[0-9]+$ ]]
+          sha256sum -c SHA256SUMS.txt
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "Existing release left unchanged"
+            exit 0
+          fi
+          gh release create "v$version" "HP-M1132-Driver-$version.pkg" SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --prerelease --title "HP M1132 Driver $version" \
+            --notes "Apple Silicon. Windows SMB, USB Direct and RAW 9100. Ad-hoc signed executables, unsigned installer. Physical printer testing pending."
