@@ -41,9 +41,12 @@ final class ScannerBrowser: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
         functionalUnit.resolution = 150
         functionalUnit.pixelDataType = .RGB
         functionalUnit.bitDepth = .depth8Bits
-        // ImageCaptureCore reports physical sizes in centimetres. Ask for A4
-        // explicitly instead of the advertised 8.5-inch maximum width.
-        functionalUnit.scanArea = NSRect(origin: .zero, size: NSSize(width: 21.0, height: 29.7))
+        // ImageCaptureCore's physicalSize units differ across macOS releases.
+        // Use the physical-width ratio to select A4 instead of assuming inches
+        // or centimetres; the advertised full height is the A4 height.
+        let a4Width = functionalUnit.physicalSize.width * 210.0 / 215.9
+        functionalUnit.scanArea = NSRect(origin: .zero,
+                                          size: NSSize(width: a4Width, height: functionalUnit.physicalSize.height))
         scanner.transferMode = .fileBased
         scanner.downloadsDirectory = outputDirectory
         scanner.documentName = "m1132-airscan-probe"
