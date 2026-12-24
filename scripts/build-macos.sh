@@ -389,7 +389,7 @@ with open(sys.argv[1], "wb") as target:
         CFBundleIdentifier="com.alessia.hp-m1132.setup", CFBundleExecutable="HP-M1132-Driver",
         CFBundleVersion=sys.argv[2], CFBundleShortVersionString=sys.argv[2],
         CFBundleIconFile="Printer.icns", CFBundlePackageType="APPL",
-        CFBundleDevelopmentRegion="ru", NSLocalNetworkUsageDescription="Доступ нужен для проверки подключения к принтеру и для локального обнаружения USB-сканера.", NSBonjourServices=["_uscan._tcp"], NSHighResolutionCapable=True,
+        CFBundleDevelopmentRegion="en", NSLocalNetworkUsageDescription="Access is required to check printer connectivity and discover a local USB scanner.", NSBonjourServices=["_uscan._tcp"], NSHighResolutionCapable=True,
         LSMinimumSystemVersion="13.0", NSPrincipalClass="NSApplication"), target)
 PYAPP
 ICONSET="$WORK/Printer.iconset"
