@@ -308,7 +308,7 @@ cp "$ROOT/scanner/THIRD_PARTY.md" "$STAGE/Resources/licenses/SCANNER-THIRD_PARTY
 chmod 755 "$STAGE/bin/hp-m1132-printer-app" "$STAGE/bin/hp-m1132-configure" "$STAGE/bin/hp-m1132-scanner" \
   "$STAGE/bin/m1132-escl" "$STAGE/bin/m1132-usb-watcher" "$STAGE/Resources/bin/foo2zjs-network" "$STAGE/Resources/bin/foo2zjs-usb"
 for scanner_binary in "$STAGE/bin/m1132-escl" "$STAGE/bin/m1132-usb-watcher"; do
-  lipo -verify_arch arm64 "$scanner_binary"
+  lipo "$scanner_binary" -verify_arch arm64
   [[ "$(lipo -archs "$scanner_binary")" == "arm64" ]] || {
     echo "ERROR: scanner binary must contain only arm64: $scanner_binary" >&2
     exit 1
