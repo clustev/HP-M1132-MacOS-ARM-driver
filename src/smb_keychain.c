@@ -4,23 +4,22 @@
 #include <string.h>
 #include <unistd.h>
 
-// This daemon runs outside user login sessions. Explicitly target the system
-// file keychain, never the setup user's login or iCloud keychain.
+// The agent and setup run as the same logged-in user. Never access the system keychain.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-static const char service[] = "com.alessia.hp-m1132.smb.v1";
+static const char service[] = "com.alessia.hp-m1132.smb.user.v1";
 
-static SecKeychainRef system_keys(void) {
+static SecKeychainRef user_keys(void) {
   SecKeychainRef keys = NULL;
-  if (geteuid() || SecKeychainSetUserInteractionAllowed(false) != errSecSuccess ||
-      SecKeychainOpen("/Library/Keychains/System.keychain", &keys) != errSecSuccess)
+  if (!geteuid() || SecKeychainSetUserInteractionAllowed(false) != errSecSuccess ||
+      SecKeychainCopyDefault(&keys) != errSecSuccess)
     return NULL;
   return keys;
 }
 
 bool smb_load(const char *id, smb_profile_t *profile) {
   if (!smb_valid_id(id)) return false;
-  SecKeychainRef keys = system_keys();
+  SecKeychainRef keys = user_keys();
   if (!keys) return false;
   UInt32 size = 0;
   void *data = NULL;
@@ -44,7 +43,7 @@ bool smb_load(const char *id, smb_profile_t *profile) {
 
 // Only the setup script calls these commands. The password arrives via a pipe.
 int smb_profile_command(int argc, char **argv) {
-  if (argc < 3 || !smb_valid_id(argv[2]) || geteuid()) return 64;
+  if (argc < 3 || !smb_valid_id(argv[2]) || !geteuid()) return 64;
   const char *id = argv[2];
   bool remove = !strcmp(argv[1], "--smb-remove");
   smb_profile_t profile = {0};
@@ -71,7 +70,7 @@ int smb_profile_command(int argc, char **argv) {
     }
   }
 
-  SecKeychainRef keys = system_keys();
+  SecKeychainRef keys = user_keys();
   OSStatus rc = errSecNotAvailable;
   if (keys && remove) {
     SecKeychainItemRef item = NULL;
@@ -87,7 +86,7 @@ int smb_profile_command(int argc, char **argv) {
   smb_clear(&profile, sizeof(profile));
   if (keys) CFRelease(keys);
   if (rc != errSecSuccess) {
-    fprintf(stderr, "Ошибка системной Связки ключей (%d).\n", (int)rc);
+    fprintf(stderr, "Ошибка личной Связки ключей (%d).\n", (int)rc);
     return 74;
   }
   return 0;

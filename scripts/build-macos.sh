@@ -54,6 +54,7 @@ tar -xjf "$WORK/libusb.tbz2" --strip-components=1 -C "$WORK/src/libusb"
 tar -xzf "$WORK/openssl.tgz" --strip-components=1 -C "$WORK/src/openssl"
 tar -xzf "$WORK/pappl.tgz" --strip-components=1 -C "$WORK/src/pappl"
 python3 "$ROOT/scripts/patch-device.py" "$WORK/src/pappl/pappl/device.c"
+python3 "$ROOT/scripts/patch-color.py" "$WORK/src/pappl/pappl/printer-ipp.c"
 
 # USB direct deliberately keeps PJL USTATUS enabled, so we must consume its
 # bulk-IN replies without blocking the Printer Application for 10 seconds when
@@ -232,19 +233,14 @@ export PKG_CONFIG_PATH="$DEPS/lib/pkgconfig:$PKG_CONFIG_PATH"
 make -C "$ROOT" clean all CC=clang VERSION="$VERSION" \
   CFLAGS="-O2 -Wall -Wextra -Werror -Werror=incompatible-function-pointer-types"
 
-STAGE="$WORK/pkgroot/Library/PrinterApplications/HP-M1132"
-rm -rf "$WORK/pkgroot" "$OUT/HP M1132 Driver.app"
-mkdir -p \
-  "$STAGE/bin" \
-  "$STAGE/Resources/bin" \
-  "$STAGE/Resources/cups" \
-  "$STAGE/Resources/src" \
-  "$STAGE/Resources/licenses" \
-  "$STAGE/lib" \
-  "$WORK/pkgroot/Library/LaunchDaemons" \
-  "$WORK/pkgroot/Library/Application Support/HP-M1132-Printer-App" \
-  "$WORK/pkgroot/Applications"
-
+APP="$OUT/HP M1132 Driver.app"
+STAGE="$APP/Contents/Resources/Engine"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$STAGE/bin" "$STAGE/Resources/bin" "$STAGE/Resources/cups" \
+  "$STAGE/Resources/src" "$STAGE/Resources/licenses" "$STAGE/lib"
+cp "$ROOT/macos/agent.sh" "$ROOT/macos/hp-m1132-printer-app.conf" "$STAGE/"
+cp "$ROOT/macos/com.alessia.hp-m1132-printer-app.plist" "$STAGE/agent.plist"
+plutil -lint "$STAGE/agent.plist"
 cp "$ROOT/hp-m1132-printer-app" "$STAGE/bin/"
 # Use Apple's system CUPS API in a separate process, isolated from libcups3.
 env -u CPPFLAGS -u LDFLAGS xcrun clang -O2 -Wall -arch arm64 -mmacosx-version-min=13.0 \
@@ -278,10 +274,6 @@ cp "$ROOT/THIRD_PARTY.md" "$ROOT/LICENSE" "$STAGE/Resources/licenses/"
 
 chmod 755 "$STAGE/bin/hp-m1132-printer-app" "$STAGE/bin/hp-m1132-configure" "$STAGE/Resources/bin/foo2zjs-network" "$STAGE/Resources/bin/foo2zjs-usb"
 python3 "$ROOT/scripts/bundle-dylibs.py" "$STAGE/bin/hp-m1132-printer-app" "$STAGE/lib"
-
-cp "$ROOT/macos/com.alessia.hp-m1132-printer-app.plist" "$WORK/pkgroot/Library/LaunchDaemons/"
-cp "$ROOT/macos/hp-m1132-printer-app.conf" "$WORK/pkgroot/Library/Application Support/HP-M1132-Printer-App/"
-plutil -lint "$WORK/pkgroot/Library/LaunchDaemons/com.alessia.hp-m1132-printer-app.plist" >/dev/null
 
 # Reject non-relocatable Homebrew/build-tree dylib references.
 audit_macho() {
@@ -339,7 +331,7 @@ if ! strings "$SMOKE_ZJS_USB" | grep -q '@PJL USTATUS DEVICE = ON'; then
   exit 1
 fi
 
-APP="$WORK/pkgroot/Applications/HP M1132 Driver.app"
+
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 xcrun swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macos13.0 \
   "$ROOT/macos/Setup.swift" -o "$APP/Contents/MacOS/HP-M1132-Driver"
@@ -350,7 +342,7 @@ with open(sys.argv[1], "wb") as target:
         CFBundleIdentifier="com.alessia.hp-m1132.setup", CFBundleExecutable="HP-M1132-Driver",
         CFBundleVersion=sys.argv[2], CFBundleShortVersionString=sys.argv[2],
         CFBundleIconFile="Printer.icns", CFBundlePackageType="APPL",
-        CFBundleDevelopmentRegion="ru", NSHighResolutionCapable=True,
+        CFBundleDevelopmentRegion="ru", NSLocalNetworkUsageDescription="Подключение к серверу печати в вашей сети.", NSHighResolutionCapable=True,
         LSMinimumSystemVersion="13.0", NSPrincipalClass="NSApplication"), target)
 PYAPP
 ICONSET="$WORK/Printer.iconset"
@@ -362,34 +354,14 @@ done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Printer.icns"
 plutil -lint "$APP/Contents/Info.plist"
 codesign --force --deep --sign - "$APP"
-codesign --verify --deep --strict "$WORK/pkgroot/Applications/HP M1132 Driver.app"
-ditto "$WORK/pkgroot/Applications/HP M1132 Driver.app" "$OUT/HP M1132 Driver.app"
-
-find "$WORK/pkgroot" -name '._*' -type f -delete
-# Always replace the previous AppleScript app in /Applications on upgrade.
-pkgbuild --analyze --root "$WORK/pkgroot" "$WORK/components.plist"
-python3 - "$WORK/components.plist" <<'PYCOMP'
-import plistlib, sys
-with open(sys.argv[1], 'rb') as f:
-    components = plistlib.load(f)
-for bundle in components:
-    if bundle["RootRelativeBundlePath"].endswith("HP M1132 Driver.app"):
-        bundle.update(BundleIsRelocatable=False, BundleOverwriteAction="upgrade")
-with open(sys.argv[1], 'wb') as f:
-    plistlib.dump(components, f)
-PYCOMP
-pkgbuild --root "$WORK/pkgroot" --component-plist "$WORK/components.plist" --scripts "$ROOT/macos/pkg-scripts" \
-  --identifier com.alessia.hp-m1132-printer-app \
-  --version "$PKG_VERSION" \
-  --min-os-version 13.0 \
-  "$OUT/HP-M1132-Driver-${VERSION}.pkg"
-
-cp "$ROOT/macos/Uninstall.command" "$OUT/Uninstall HP M1132.command"
-cp "$ROOT/macos/Diagnostics.command" "$OUT/Diagnostics HP M1132.command"
-chmod +x "$OUT/Uninstall HP M1132.command" "$OUT/Diagnostics HP M1132.command"
-
-printf '\nBuilt successfully:\n'
-ls -lh "$OUT/HP-M1132-Driver-${VERSION}.pkg" \
-  "$OUT/HP M1132 Driver.app" \
-  "$OUT/Uninstall HP M1132.command" \
-  "$OUT/Diagnostics HP M1132.command"
+codesign --verify --deep --strict "$APP"
+# Build a read-only, relocatable drag-and-drop disk image.
+IMAGE="$WORK/image"
+rm -rf "$IMAGE"
+mkdir -p "$IMAGE"
+ditto "$APP" "$IMAGE/HP M1132 Driver.app"
+ln -s /Applications "$IMAGE/Applications"
+DMG="$OUT/HP-M1132-Driver-$VERSION.dmg"
+hdiutil create -ov -format UDZO -fs HFS+ -volname "HP M1132 Driver" -srcfolder "$IMAGE" "$DMG"
+hdiutil verify "$DMG"
+ls -lh "$DMG"

@@ -10,15 +10,17 @@ grep -Fq 'pickerStyle(.segmented)' "$SETUP"
 grep -Fq 'SecureField(' "$SETUP"
 grep -Fq 'DispatchQueue.global(qos: .userInitiated).async' "$SETUP"
 grep -Fq '@MainActor final class SetupModel' "$SETUP"
-grep -Fq 'Порт указывать не нужно.' "$SETUP"
+grep -Fq 'UInt16(port)' "$SETUP"
 grep -Fq 'IPv6 вводите как [fd00::1].' "$SETUP"
 if grep -Eq 'display dialog|choose from list|controlTextDidChange:' "$SETUP"; then
   echo 'Unexpected script dialog or per-key callback in Setup' >&2
   exit 1
 fi
 
-# Diagnostics must distinguish a dead service from a safe loopback listener.
-grep -Fq 'ERROR: port 8132 has no TCP listener.' "$DIAG"
+grep -Fq 'ep.target,ep.port' "$SETUP"
+grep -Fq 'print-color-mode=monochrome' "$SETUP"
+grep -Fq 'func diagnostics()' "$SETUP"
+grep -Fq 'func printTest()' "$SETUP"
 
 # A failed delete or an add that is not subsequently visible must retain the
 # state rollback until cleanup can restore the old physical queue. If automatic

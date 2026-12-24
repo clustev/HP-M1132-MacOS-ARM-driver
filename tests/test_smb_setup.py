@@ -5,6 +5,7 @@ import tempfile
 import subprocess
 
 SOURCE = Path('macos/configure-printer.sh').read_text()
+SOURCE = SOURCE.replace('source "$(dirname "$0")/../agent.sh"', Path('macos/agent.sh').read_text())
 NEW = 'abcdef00-1234-4567-8901-abcdef123456'
 OLD = '12345678-1234-4567-8901-abcdef123456'
 MOCK = r'''#!/bin/bash
@@ -13,17 +14,18 @@ cmd=${0##*/}
 echo "$cmd $1" >> log
 case $cmd in
  uuidgen) echo "$NEW";;
- stat) echo 501;;
+ stat) echo "$UID";;
+ osascript) [[ "$S" != lpadmin ]] || exit 1; echo enabled > mac;;
  launchctl) case "$1" in
   bootout) echo down > service;;
   bootstrap) echo up > service;;
-  asuser) [[ "$S" != cancel ]] || exit 1; echo "FakePass !" ;;
+  print) [[ "$2" != system/* ]] || exit 1;;
  esac;;
  nc) grep -q up service;;
  hp-m1132-printer-app) case "$1" in
   --smb-save)
     [[ "$S" != keyfail && "$3" == "pc01" && "$4" == "My HP" ]] || exit 1
-    if [[ -n "$5" ]]; then read -r line && [[ "$line" == "FakePass !" ]] || exit 1;fi
+    if [[ -n "$5" ]]; then read -r line || exit 1; [[ "$line" == "FakePass !" ]] || exit 1;fi
     touch "saved-$2";;
   --smb-remove) rm -f "saved-$2";;
   devices) printf '%s\n' 'usb://HP/One' '    HP M1132' 'usb://Other' '    Another printer' 'usb://HP/Two' '    HP M1132';;
@@ -44,7 +46,7 @@ case $cmd in
    if [[ ! -f mac ]];then echo missing
    elif grep -q disabled mac;then echo paused
    else echo enabled;fi;;
- lpstat) echo 'планировщик запущен';exit 1;;
+ lpstat) [[ "$S" == cups_busy ]] && echo job1;;
  lpadmin) if [[ $1 == -x ]];then rm -f mac;exit 0;fi
     [[ "$S" != lpadmin ]] || exit 1; echo enabled > mac;;
  cupsdisable) [[ "$S" != disable ]] || exit 1;echo disabled > mac; touch changed;;
@@ -61,12 +63,14 @@ def run(case):
         for sub in ['bin', 'state/lib/smb-profiles', 'base/bin']:
             (d / sub).mkdir(parents=True)
         profiles = d / 'state/lib/smb-profiles'
-        state = d / 'state/lib/hp-m1132-printer-app.state'
+        state = d / 'state/hp-m1132-printer-app.state'
         state.write_text('' if case == 'first' else 'old')
         if case not in ('first', 'lpadmin', 'ru_raw', 'retry', 'cups_down'):
             (d / 'mac').write_text('disabled' if case == 'paused' else 'enabled')
         (d / 'service').write_text('up')
         (d / 'plist').touch()
+        (d / 'base/agent.plist').touch()
+        (d / 'base/hp-m1132-printer-app.conf').touch()
         (profiles / OLD).touch()
         (d / ('saved-' + OLD)).touch()
         mock = d / 'mock'
@@ -74,12 +78,13 @@ def run(case):
         mock.chmod(0o755)
         (d / 'base/bin/hp-m1132-printer-app').symlink_to(mock)
         (d / 'base/bin/hp-m1132-queue-state').symlink_to(mock)
-        script = SOURCE.replace('/Library/PrinterApplications/HP-M1132', str(d/'base'))
-        script = script.replace('/Library/Application Support/HP-M1132-Printer-App', str(d/'state'))
-        script = script.replace('/Library/LaunchDaemons/com.alessia.hp-m1132-printer-app.plist', str(d/'plist'))
+        script = SOURCE.replace('$(cd "$(dirname "$0")/.." && pwd)', str(d/'base'))
+        script = script.replace('$HOME/Library/Application Support/HP M1132 Driver', str(d/'state'))
+        script = script.replace('$HOME/Library/LaunchAgents/$LABEL.plist', str(d/'plist'))
+        script = script.replace('$HOME/Library/LaunchAgents', str(d/'launch'))
         for command in ['/bin/launchctl', '/usr/bin/nc', '/usr/bin/lpstat', '/usr/sbin/lpadmin',
                         '/usr/sbin/cupsdisable', '/usr/sbin/cupsenable', '/usr/sbin/cupsaccept',
-                        '/usr/sbin/chown', '/bin/cp', '/usr/bin/uuidgen', '/usr/bin/stat',
+                        '/usr/bin/plutil', '/usr/bin/osascript', '/bin/cp', '/usr/bin/uuidgen', '/usr/bin/stat',
                         '/usr/libexec/cups/backend/smb', '/usr/bin/sudo',
                         '/Applications/HP M1132 Driver.app/Contents/MacOS/HP-M1132-Driver']:
             p = d / 'bin' / Path(command).name
@@ -90,16 +95,18 @@ def run(case):
         args = ['windows-smb', 'Windows SMB', 'pc01', 'My HP', '' if case == 'guest' else r'DOMAIN\ivan']
         if case == 'list':
             args = ['--list-usb']
-        if case in ('raw', 'ru_raw', 'retry', 'cups_down', 'conflict'):
-            args = ['m1132raw://192.168.77.200:9100']
-        r = subprocess.run(['/bin/bash', '-s', '--', *args], input=script, text=True,
+        if case in ('custom','raw', 'ru_raw', 'retry', 'cups_down', 'conflict'):
+            args = ['m1132raw://192.168.77.200:' + ('19100' if case == 'custom' else '9100')]
+        test_file = d / 'configure'
+        test_file.write_text(script)
+        r = subprocess.run(['/bin/bash', str(test_file), *args], input='' if case == 'cancel' else 'FakePass !\n', text=True,
                            capture_output=True, timeout=15, env=dict(os.environ, D=tmp,
                            STATE=str(state), NEW=NEW, S=case))
         if case == 'list':
             assert r.returncode == 0 and r.stdout.splitlines() == ['usb://HP/One', 'usb://HP/Two'], r
             assert state.read_text() == 'old'
             return
-        ok = case in ('auth', 'guest', 'paused', 'first', 'raw', 'ru_raw', 'retry')
+        ok = case in ('custom','disable','auth', 'guest', 'paused', 'first', 'raw', 'ru_raw', 'retry')
         assert (r.returncode == 0) == ok, (case, r.returncode, r.stderr)
         if case in ('cups_down','conflict'):
             assert 'Запрос очереди' in r.stderr and ' delete' not in (d/'log').read_text(), r
@@ -108,21 +115,21 @@ def run(case):
         if case == 'retry':
             assert (d/'retried').exists()
         if ok:
-            expected = args[0] if case in ('raw','ru_raw','retry') else 'm1132smb://localhost/' + NEW
+            expected = args[0] if case in ('custom','raw','ru_raw','retry') else 'm1132smb://localhost/' + NEW
             assert state.read_text().strip() == expected, case
         elif case != 'restore':
             assert state.read_text() == 'old', case
             assert (d / 'service').read_text().strip() == 'up', case
         assert (profiles / OLD).exists() != ok, case
         assert (d / ('saved-' + OLD)).exists() != ok, case
-        assert (profiles / NEW).exists() == (case in ('auth','guest','paused','first','restore')), case
+        assert (profiles / NEW).exists() == (case in ('disable','auth','guest','paused','first','restore')), case
         assert bool(list(state.parent.glob('*.rollback.*'))) == (case == 'restore'), case
         assert not (state.parent / 'configuring').exists()
         if (d / 'mac').exists():
             expected = 'disabled' if case == 'paused' else 'enabled'
             assert (d / 'mac').read_text().strip() == expected, case
 
-for scenario in ('ru_raw','cups_down','retry','conflict','list','auth','guest','first','raw','paused','missing','cancel','keyfail','busy',
+for scenario in ('custom','cups_busy','ru_raw','cups_down','retry','conflict','list','auth','guest','first','raw','paused','missing','cancel','keyfail','busy',
                  'query','disable','pause','snapshot','restore','add','lpadmin','verify'):
     run(scenario)
-print('Setup: 22 USB discovery, SMB, RAW, rollback and cancellation scenarios OK')
+print('Setup: 24 USB discovery, SMB, RAW, rollback and cancellation scenarios OK')

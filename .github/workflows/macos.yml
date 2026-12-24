@@ -30,24 +30,28 @@ jobs:
           LC_ALL=ru_RU.UTF-8 "$RUNNER_TEMP/queue-state"
           xcrun swiftc -swift-version 5 -parse-as-library -target arm64-apple-macos13.0 macos/Setup.swift -o "$RUNNER_TEMP/setup-test"
           "$RUNNER_TEMP/setup-test" --self-test
-      - name: Build and verify arm64 installer
+      - name: Build and verify arm64 disk image
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
           ./scripts/build-macos.sh
+          image="dist/HP-M1132-Driver-$(cat VERSION).dmg"
+          mount="$RUNNER_TEMP/HP disk"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$image"
+          app="$RUNNER_TEMP/HP M1132 Driver.app"
+          ditto "$mount/HP M1132 Driver.app" "$app"
+          hdiutil detach "$mount"
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/MacOS/HP-M1132-Driver" --self-test
+          python3 tests/test_macos.py "$app/Contents/Resources/Engine"
           cd dist
-          pkg="HP-M1132-Driver-$(cat ../VERSION).pkg"
-          pkgutil --expand-full "$pkg" "$RUNNER_TEMP/expanded"
-          test -x "$RUNNER_TEMP/expanded/Payload/Applications/HP M1132 Driver.app/Contents/MacOS/HP-M1132-Driver"
-          "$RUNNER_TEMP/expanded/Payload/Applications/HP M1132 Driver.app/Contents/MacOS/HP-M1132-Driver" --self-test
-          "$RUNNER_TEMP/expanded/Payload/Library/PrinterApplications/HP-M1132/bin/hp-m1132-queue-state"
-          shasum -a 256 "$pkg" > SHA256SUMS.txt
+          shasum -a 256 *.dmg > SHA256SUMS.txt
           cp ../VERSION .
       - uses: actions/upload-artifact@v4
         with:
           name: macos-arm64
           path: |
-            dist/*.pkg
+            dist/*.dmg
             dist/SHA256SUMS.txt
             dist/VERSION
           if-no-files-found: error
@@ -74,6 +78,6 @@ jobs:
             echo "Existing release left unchanged"
             exit 0
           fi
-          gh release create "v$version" "HP-M1132-Driver-$version.pkg" SHA256SUMS.txt \
+          gh release create "v$version" "HP-M1132-Driver-$version.dmg" SHA256SUMS.txt \
             --target "$GITHUB_SHA" --prerelease --title "HP M1132 Driver $version" \
-            --notes "Apple Silicon. SwiftUI setup. Read queue state directly from CUPS on all system languages. Windows SMB, USB Direct and RAW 9100. Ad-hoc signed executables, unsigned installer. Physical printer testing pending."
+            --notes "macOS 13+ on Apple Silicon. Drag the app into Applications, open it and configure once. Migrating from alpha8 stops the previous system service after confirmation. The new background agent runs in your login session. Monochrome IPP compatibility, custom RAW ports, test page, diagnostics, USB and Windows SMB. Ad-hoc signed, not notarized. See README for migration and test limitations."

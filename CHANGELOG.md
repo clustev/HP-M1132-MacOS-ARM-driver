@@ -1,3 +1,10 @@
+## 0.9.0-alpha9
+
+- Accept known monochrome, auto, bi-level and color requests on the monochrome IPP endpoint. Preserve strict validation of unsupported keywords.
+- Support explicit TCP ports, default 9100. Add test printing and log diagnostics to the compact SwiftUI window.
+- Ship a drag-install DMG. Run the engine in a user LaunchAgent and use the user keychain. Keep privileged operations limited to disabling the prior system service and a fallback for CUPS queue creation.
+- Verify a mounted, copied app and a loopback RAW print on macOS.
+
 # Changelog
 
 ## 0.8.0-alpha8

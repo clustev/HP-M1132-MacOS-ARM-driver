@@ -35,3 +35,7 @@ This is built from a second copy of the same pinned source with only the five st
 This variant is used for `m1132raw://` print-server queues so a simple router does not need to carry printer backchannel traffic.
 
 The build fails if the network binary still contains those requests or if the USB binary unexpectedly loses them. The generated package includes the exact network-patched source tree, the pristine USB source tree, and the original upstream source archive.
+
+## Monochrome IPP compatibility
+
+The application patches PAPPL printer-ipp.c during the build. scripts/patch-color.py maps standard job color modes to the single supported monochrome output before validation.

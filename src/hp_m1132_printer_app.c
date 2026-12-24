@@ -20,7 +20,7 @@
 #include "smb.h"
 
 #ifndef VERSION
-#  define VERSION "0.8.0-alpha8"
+#  define VERSION "0.9.0-alpha9"
 #endif
 #if CUPS_VERSION_MAJOR < 3
 #  define cups_page_header_t cups_page_header2_t

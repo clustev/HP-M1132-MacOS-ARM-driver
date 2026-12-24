@@ -112,7 +112,7 @@ smb_result_t smb_print(const char *id, const char *file, int job_id,
   snprintf(user, sizeof(user), "AUTH_USERNAME=%s", p.user);
   snprintf(pass, sizeof(pass), "AUTH_PASSWORD=%s", p.password);
   snprintf(job, sizeof(job), "%d", job_id);
-  char *args[] = {p.uri, job, "root", "HP M1132", "1", "raw", NULL};
+  char *args[] = {p.uri, job, "HP_M1132", "HP M1132", "1", "raw", NULL};
   char *env[] = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LANG=en_US.UTF-8",
                  "PRINTER=HP_M1132", "CONTENT_TYPE=application/vnd.cups-raw",
                  uri, p.user[0] ? "AUTH_INFO_REQUIRED=username,password" : "AUTH_INFO_REQUIRED=none",

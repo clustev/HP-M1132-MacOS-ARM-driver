@@ -1,14 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-BIN="/Library/PrinterApplications/HP-M1132/bin/hp-m1132-printer-app"
-BASE="/Library/PrinterApplications/HP-M1132"
-QUEUE_STATE="$BASE/bin/hp-m1132-queue-state"
+source "$(dirname "$0")/../agent.sh"
 STEP="Запуск настройщика"
-STATE_BASE="/Library/Application Support/HP-M1132-Printer-App"
-STATE="$STATE_BASE/lib/hp-m1132-printer-app.state"
-PLIST="/Library/LaunchDaemons/com.alessia.hp-m1132-printer-app.plist"
-LABEL="com.alessia.hp-m1132-printer-app"
+TARGET="$DOMAIN/$LABEL"
 PRINTER="HP_M1132"
 MAC_QUEUE="HP_M1132_Native"
 CUPS_GATED=0
@@ -40,12 +35,6 @@ case "$PHYSICAL_URI" in
   *) echo "Unsupported physical URI: $PHYSICAL_URI" >&2; exit 64 ;;
 esac
 
-export PATH="$BASE/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-export CUPS_DATADIR="$BASE/Resources/cups"
-export XDG_CONFIG_HOME="$STATE_BASE"
-export M1132_FOO2ZJS_NETWORK="$BASE/Resources/bin/foo2zjs-network"
-export M1132_FOO2ZJS_USB="$BASE/Resources/bin/foo2zjs-usb"
-
 wait_service() {
   local i=0
   while ! /usr/bin/nc -z localhost 8132 >/dev/null 2>&1; do
@@ -60,16 +49,19 @@ wait_service() {
 
 start_service() {
   if ! /usr/bin/nc -z localhost 8132 >/dev/null 2>&1; then
-    /bin/launchctl kickstart "system/$LABEL" >/dev/null
+    /bin/launchctl kickstart "$TARGET" >/dev/null
   fi
   wait_service
 }
 
 restart_service() {
-  /bin/launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
-  /bin/launchctl bootstrap system "$PLIST" || return 1
-  /bin/launchctl enable "system/$LABEL" || return 1
-  /bin/launchctl kickstart "system/$LABEL" >/dev/null || return 1
+  /bin/launchctl bootout "$TARGET" >/dev/null 2>&1 || true
+  local n=0
+  until /bin/launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null; do
+    n=$((n+1))
+    [[ $n -le 15 ]] || return 1
+    /bin/sleep 0.2
+  done
   wait_service
 }
 
@@ -115,19 +107,14 @@ drop_profile() {
 }
 
 prepare_profile() {
-  local server="$1" share="$2" login="$3" console_uid
+  local server="$1" share="$2" login="$3"
   /bin/mkdir -p "$PROFILES"
   SMB_ID="$(/usr/bin/uuidgen)"
   [[ "$SMB_ID" =~ ^[A-Fa-f0-9-]{36}$ ]] || exit 65
   # The marker contains no credentials. Keep older profiles intact until commit.
   (set -C; : > "$PROFILES/$SMB_ID")
   if [[ -n "$login" ]]; then
-    console_uid="$(/usr/bin/stat -f '%u' /dev/console)"
-    [[ "$console_uid" =~ ^[0-9]+$ && "$console_uid" != 0 ]] || exit 69
-    # Prompt in the user's GUI session. Only the keychain writer reads stdout.
-    /bin/launchctl asuser "$console_uid" /usr/bin/sudo -n -H -u "#$console_uid" \
-      "/Applications/HP M1132 Driver.app/Contents/MacOS/HP-M1132-Driver" --password "$server/$share" "$login" | \
-      "$BIN" --smb-save "$SMB_ID" "$server" "$share" "$login"
+    "$BIN" --smb-save "$SMB_ID" "$server" "$share" "$login"
   else
     "$BIN" --smb-save "$SMB_ID" "$server" "$share" "" </dev/null
   fi
@@ -156,7 +143,7 @@ cleanup() {
   if [[ "$COMMITTED" == 0 && "$keep_profile" == 0 && -n "$SMB_ID" ]]; then
     drop_profile "$SMB_ID"
   fi
-  if [[ "$CUPS_NEW" == 1 && "$COMMITTED" == 0 ]]; then
+  if [[ "$CUPS_NEW" == 1 && "$COMMITTED" == 0 && "$("$QUEUE_STATE")" == enabled ]]; then
     /usr/sbin/lpadmin -x "$MAC_QUEUE" || echo "Check macOS queue cleanup." >&2
   fi
   release_cups_gate
@@ -172,10 +159,9 @@ trap 'exit 130' INT TERM HUP
 restore_snapshot() {
   local backup="$1"
   echo "New physical queue failed. Restoring previous PAPPL state..." >&2
-  /bin/launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
+  /bin/launchctl bootout "$TARGET" >/dev/null 2>&1 || true
   [[ -f "$backup" && ! -L "$backup" ]] || return 1
   /bin/cp -p "$backup" "$STATE.restore.$$" || return 1
-  /usr/sbin/chown root:wheel "$STATE.restore.$$" || return 1
   /bin/chmod 600 "$STATE.restore.$$" || return 1
   /bin/mv -f "$STATE.restore.$$" "$STATE" || return 1
   /usr/bin/cmp -s "$backup" "$STATE" || return 1
@@ -188,8 +174,8 @@ recover_interrupted_transaction() {
   shopt -s nullglob
   for f in "$STATE".rollback.*; do
     [[ -f "$f" && ! -L "$f" ]] || continue
-    owner="$(/usr/bin/stat -f '%Su' "$f" 2>/dev/null || true)"
-    [[ "$owner" == root ]] || continue
+    owner="$(/usr/bin/stat -f '%u' "$f" 2>/dev/null || true)"
+    [[ "$owner" == "$UID" ]] || continue
     if [[ -z "$newest" || "$f" -nt "$newest" ]]; then
       newest="$f"
     fi
@@ -213,7 +199,8 @@ add_physical_queue() {
 }
 
 [[ -x "$BIN" ]] || { echo "Printer Application binary is not installed." >&2; exit 66; }
-[[ -f "$PLIST" ]] || { echo "LaunchDaemon plist is missing." >&2; exit 66; }
+STEP="Запуск фоновой службы"
+prepare_agent
 
 if [[ "$PHYSICAL_URI" == --list-usb ]]; then
   STEP="Поиск USB-принтера"
@@ -274,8 +261,15 @@ case "$queue_info" in
   enabled)
     HAVE_MAC=1
     STEP="Приостановка очереди macOS"
-    /usr/sbin/cupsdisable "$MAC_QUEUE"
-    CUPS_GATED=1
+    if [[ -n "$(/usr/bin/lpstat -o "$MAC_QUEUE")" ]]; then
+      echo "В очереди есть задания. Дождитесь окончания печати." >&2
+      exit 75
+    fi
+    # Some accounts can print but cannot pause a system queue. In that case
+    # guard the private queue with the PAPPL pause and second idle check below.
+    if /usr/sbin/cupsdisable "$MAC_QUEUE" </dev/null 2>/dev/null; then
+      CUPS_GATED=1
+    fi
     ;;
   *) echo "Неизвестное состояние очереди macOS." >&2; exit 70 ;;
 esac
@@ -287,7 +281,7 @@ if queue_exists; then
   # Quiesce PAPPL before taking the rollback copy. This flushes any pending
   # state update and gives us a coherent snapshot rather than racing its writer.
   STEP="Сохранение текущего состояния PAPPL"
-  /bin/launchctl bootout "system/$LABEL" >/dev/null
+  /bin/launchctl bootout "$TARGET" >/dev/null
   STOPPED=1
   if [[ ! -f "$STATE" || -L "$STATE" ]]; then
     # Bring the old configuration back before returning an error.
@@ -297,7 +291,6 @@ if queue_exists; then
 
   BACKUP="$STATE.rollback.$$"
   /bin/cp -p "$STATE" "$STATE.stage.$$"
-  /usr/sbin/chown root:wheel "$STATE.stage.$$"
   /bin/chmod 600 "$STATE.stage.$$"
   /bin/mv -f "$STATE.stage.$$" "$BACKUP"
   TRANSACTION_OPEN=1
@@ -338,11 +331,8 @@ fi
 queue_exists || { echo "$PRINTER was not created." >&2; exit 77; }
 if [[ "$HAVE_MAC" == 0 ]]; then
   STEP="Создание очереди macOS через lpadmin"
-  /usr/sbin/lpadmin -p "$MAC_QUEUE" -D "HP LaserJet M1132 Native" \
-    -L "$LOCATION" -v "$MAC_URI" -m everywhere
+  create_queue
   CUPS_NEW=1
-  /usr/sbin/cupsaccept "$MAC_QUEUE"
-  /usr/sbin/cupsenable "$MAC_QUEUE"
 fi
 STEP="Проверка созданной очереди macOS"
 verified="$(read_queue_state)"

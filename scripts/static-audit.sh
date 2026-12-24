@@ -6,7 +6,7 @@ BUILD="$ROOT/scripts/build-macos.sh"
 PLIST="$ROOT/macos/com.alessia.hp-m1132-printer-app.plist"
 CONF="$ROOT/macos/hp-m1132-printer-app.conf"
 SETUP="$ROOT/macos/Setup.swift"
-POST="$ROOT/macos/pkg-scripts/postinstall"
+AGENT="$ROOT/macos/agent.sh"
 DIAG="$ROOT/macos/Diagnostics.command"
 CONFIGURE="$ROOT/macos/configure-printer.sh"
 
@@ -19,7 +19,7 @@ for file in "$BUILD" "$ROOT/scripts/static-audit.sh" "$ROOT/scripts/deep-audit.s
   "$ROOT/Build and Install.command" "$ROOT/macos/Uninstall.command" "$DIAG" "$CONFIGURE" "$ROOT/tests/test_setup_source.sh"; do
   bash -n "$file"
 done
-/bin/sh -n "$POST"
+bash -n "$AGENT"
 python3 - "$PLIST" <<'PY'
 import plistlib,sys
 plistlib.load(open(sys.argv[1],'rb'))
@@ -99,18 +99,14 @@ grep -Fq 'data->x_resolution[i] != data->y_resolution[i]' "$BUILD"
 grep -Fq 'preferred = urf_supported ? "image/urf" : "image/pwg-raster"' "$BUILD"
 grep -Fq 'if (urf_supported)' "$BUILD"
 
-printf '%s\n' '==> Root PAPPL state is persistent and migration-aware'
-grep -Fq -- '--with-papplstatedir="/Library/Application Support/HP-M1132-Printer-App"' "$BUILD"
-grep -Fq 'STATE_DIR="$BASE/lib"' "$POST"
-grep -Fq 'STATE="$STATE_DIR/hp-m1132-printer-app.state"' "$POST"
-grep -Fq '/tmp/hp-m1132-printer-app0.state' "$POST"
-grep -Fq '[ ! -L "$old" ]' "$POST"
-grep -Fq "stat -f '%Su'" "$POST"
-grep -Fq 'chown root:wheel "/Library/LaunchDaemons/$LABEL.plist"' "$POST"
-grep -Fq 'chmod 644 "/Library/LaunchDaemons/$LABEL.plist"' "$POST"
-grep -Fq 'lib/hp-m1132-printer-app.state' "$DIAG"
-grep -Fq 'spool-directory=/Library/Application Support/HP-M1132-Printer-App/spool' "$CONF"
+printf '%s\n' '==> Per-user agent, personal keychain, monochrome validation'
+grep -Fq 'gui/$UID' "$AGENT"
+grep -Fq 'Library/LaunchAgents' "$AGENT"
+grep -Fq 'SecKeychainCopyDefault' "$ROOT/src/smb_keychain.c"
+grep -Fq 'patch-color.py' "$BUILD"
+grep -Fq 'spool-directory=spool' "$CONF"
 grep -Fq '<key>XDG_CONFIG_HOME</key>' "$PLIST"
+if grep -E 'sudo |chown root|System.keychain' "$CONFIGURE" "$AGENT" "$ROOT/src/smb_keychain.c"; then exit 1; fi
 
 printf '%s\n' '==> Child encoder cannot inherit PAPPL device/listener fds'
 grep -Fq 'close_extra_child_fds(child_maxfd);' "$SRC"
@@ -140,7 +136,7 @@ grep -Fq -- '--disable-libpam' "$BUILD"
 printf '%s\n' '==> Package/build version has one source of truth'
 grep -Fq 'VERSION="$(tr -d' "$BUILD"
 grep -Fq 'PKG_VERSION="${VERSION%%-*}"' "$BUILD"
-grep -Fq -- '--version "$PKG_VERSION"' "$BUILD"
+grep -Fq 'hdiutil verify "$DMG"' "$BUILD"
 grep -Fq 'VERSION="$(tr -d' "$ROOT/Build and Install.command"
 
 printf '%s\n' '==> launchd restart storms are throttled'

@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 enum Mode: String, CaseIterable {
-    case usb = "USB", raw = "RAW 9100", smb = "Windows (SMB)"
+    case usb = "USB", raw = "RAW TCP", smb = "Windows"
 }
 
 struct Reply {
@@ -21,11 +21,14 @@ struct Reply {
 }
 
 enum Commands {
-    static let driver = "/Library/PrinterApplications/HP-M1132/bin/hp-m1132-printer-app"
-    static let helper = "/Library/PrinterApplications/HP-M1132/bin/hp-m1132-configure"
+    static let bin = (Bundle.main.resourcePath ?? "") + "/Engine/bin/"
+    static let driver = bin + "hp-m1132-printer-app"
+    static let helper = bin + "hp-m1132-configure"
+    static let log = NSHomeDirectory() + "/Library/Application Support/HP M1132 Driver/driver.log"
+    static let queue = "HP_M1132_Native"
 
     // A worker drains the pipe while the child runs. Never block SwiftUI on I/O.
-    static func run(_ path: String, _ args: [String], timeout: Double? = nil) async -> Reply {
+    static func run(_ path: String, _ args: [String], timeout: Double? = nil, secret: String? = nil) async -> Reply {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process()
@@ -34,9 +37,15 @@ enum Commands {
                 process.arguments = args
                 process.standardOutput = output
                 process.standardError = output
-                process.standardInput = FileHandle.nullDevice
+                let input = Pipe()
+                if secret != nil { process.standardInput = input }
+                else { process.standardInput = FileHandle.nullDevice }
                 do {
                     try process.run()
+                    if let secret {
+                        try? input.fileHandleForWriting.write(contentsOf: Data((secret + "\n").utf8))
+                        try? input.fileHandleForWriting.close()
+                    }
                     if let timeout {
                         DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
                             if process.isRunning { process.terminate() }
@@ -53,203 +62,283 @@ enum Commands {
         }
     }
 
-    // Only the system authorization request uses osascript. Each argument
-    // is quoted by the script. The Windows password is handled separately.
-    static func authorize(_ args: [String]) async -> Reply {
+    static func migrate() async -> Reply {
+        // Only the pre-existing, named system job needs this one-time change.
+        let jobs = await run("/usr/bin/lpstat", ["-o", queue], timeout: 5)
+        if jobs.code == 0 && !jobs.text.isEmpty {
+            return Reply(code: 75, text: "Дождитесь окончания печати.")
+        }
         let script = """
-        on run argv
-          set cmd to quoted form of (item 1 of argv)
-          repeat with i from 2 to (count of argv)
-            set cmd to cmd & space & quoted form of (item i of argv)
-          end repeat
-          return do shell script cmd with administrator privileges
-        end run
+        do shell script "set -e; /bin/launchctl disable system/com.alessia.hp-m1132-printer-app; /bin/launchctl bootout system/com.alessia.hp-m1132-printer-app || { /bin/launchctl enable system/com.alessia.hp-m1132-printer-app; exit 1; }" with administrator privileges
         """
-        return await run("/usr/bin/osascript", ["-e", script, helper] + args)
+        return await run("/usr/bin/osascript", ["-e", script])
+    }
+
+    static func tail() async -> String {
+        let reply = await run("/usr/bin/tail", ["-n","100",log], timeout: 3)
+        return reply.code == 0 ? reply.text : "Журнал пока пуст."
+    }
+
+    static func reason(_ detail: String) -> String? {
+        let reasons = [
+            ("(-128)", "Запрос отменён"),
+            ("print-color-mode keyword", "Не удалось согласовать режим цвета"),
+            ("Unable to connect one-way", "Проверьте адрес и порт RAW"),
+            ("Unable to resolve RAW", "Сервер печати не найден"),
+            ("RAW write failed", "Связь прервалась. Проверьте очередь перед повтором"),
+            ("SMB: Check Windows username", "Проверьте логин и пароль Windows"),
+            ("SMB: Cannot load", "Введите данные Windows заново"),
+            ("SMB: SMB timed", "Проверьте очередь Windows перед повтором"),
+            ("SMB:", "Проверьте доступ к принтеру Windows"),
+            ("foo2zjs", "Ошибка преобразования страницы"),
+            ("ZjStream job failed", "Не удалось передать задание"),
+            ("active or non-terminal", "Дождитесь окончания печати"),
+            ("did not open", "Служба печати не запустилась"),
+            ("client-error-", "Проверьте параметры печати"),
+            ("CUPS", "Проверьте очередь macOS")
+        ]
+        return reasons.first { detail.contains($0.0) }?.1
     }
 }
 
 @MainActor final class SetupModel: ObservableObject {
-    @Published var mode: Mode = .usb {
+    @Published var mode: Mode = .raw {
         didSet {
             generation += 1
-            busy = false
             offline = false
-            clearMessage()
+            if !committing { busy = false }
+            failed = false
+            message = ""
         }
     }
-    @Published var host = "192.168.1.1"
+    @Published var host = ""
+    @Published var port = "9100"
     @Published var server = ""
     @Published var share = ""
     @Published var login = ""
+    @Published var password = ""
     @Published var guest = false
     @Published var devices: [String] = []
     @Published var selected = ""
     @Published var busy = false
     @Published var committing = false
     @Published var offline = false
-    @Published var message = ""
+    @Published var migration = false
     @Published var failed = false
     @Published var ready = false
+    @Published var message = ""
+    @Published var details = ""
+    @Published var report = ""
+    @Published var status = "Проверка…"
     private var generation = 0
     private var pending = [String]()
 
-    func clearMessage() {
-        failed = false
-        ready = false
-        message = ""
+    init() {
+        let prefs = UserDefaults.standard
+        host = prefs.string(forKey: "host") ?? ""
+        port = prefs.string(forKey: "port") ?? "9100"
+        server = prefs.string(forKey: "server") ?? ""
+        share = prefs.string(forKey: "share") ?? ""
+        mode = Mode(rawValue: prefs.string(forKey: "mode") ?? "") ?? .raw
+    }
+
+    var endpoint: (uri: String, target: String, port: String)? {
+        let address = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.isEmpty, port.utf8.count <= 5, port.utf8.allSatisfy({ (48...57).contains($0) }),
+              let n = UInt16(port), n > 0 else { return nil }
+        let name = address.hasPrefix("[") && address.hasSuffix("]") ? String(address.dropFirst().dropLast()) : address
+        return ("m1132raw://\(address):\(n)", name, String(n))
+    }
+
+    func loadStatus() async {
+        let token = generation
+        let queue = await Commands.run(Commands.bin + "hp-m1132-queue-state", [], timeout: 5)
+        let agent = await Commands.run("/bin/launchctl", ["print","gui/\(getuid())/com.alessia.hp-m1132.agent"], timeout: 4)
+        let service = await Commands.run("/usr/bin/nc", ["-z","-G","2","localhost","8132"], timeout: 3)
+        guard token == generation else { return }
+        ready = queue.text == "enabled" && agent.code == 0 && service.code == 0
+        if ready { status = "Очередь готова" }
+        else if queue.text == "paused" { status = "Очередь приостановлена" }
+        else if queue.code != 0 { status = "Ошибка очереди"; details = queue.text }
+        else if agent.code == 0 && service.code != 0 { status = "Служба недоступна" }
+        else { status = "Требуется настройка" }
+    }
+
+    func diagnostics() async {
+        await loadStatus()
+        let info = await Commands.run("/usr/bin/lpstat", ["-p", Commands.queue, "-o", Commands.queue], timeout: 5)
+        let log = await Commands.tail()
+        let lastJob = log.components(separatedBy: "Validate-Job").last ?? log
+        let reason = Commands.reason(lastJob) ?? ""
+        report = ["HP M1132 Driver  ·  \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")",
+                  status, details, reason, info.text, log].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     func fail(_ reason: String) {
         busy = false
         failed = true
-        ready = false
-        message = reason
-    }
-
-    func scan() {
-        guard !busy else { return }
-        clearMessage()
-        busy = true
-        message = "Поиск принтеров USB…"
-        generation += 1
-        let token = generation
-        Task {
-            let reply = await Commands.authorize(["--list-usb"])
-            guard token == generation else { return }
-            busy = false
-            devices = []
-            selected = ""
-            guard reply.code == 0 else { fail(reply.explanation); return }
-            let paths = reply.text.components(separatedBy: .newlines).filter { $0.hasPrefix("usb://") }
-            devices = paths.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-            guard let first = devices.first else {
-                fail("HP M1132 не найден. Проверьте питание и USB-кабель.")
-                return
-            }
-            selected = first
-            message = "Принтер найден. Нажмите «Настроить»."
-        }
+        details = reason
+        message = Commands.reason(reason) ?? String(reason.prefix(110))
     }
 
     func submit() {
         guard !busy else { return }
-        clearMessage()
+        generation += 1
+        failed = false
+        details = ""
         switch mode {
         case .usb:
-            if selected.isEmpty { scan() }
-            else { configure([selected, "USB Direct"]) }
+            configure(selected.isEmpty ? ["--list-usb"] : [selected, "USB Direct"])
         case .smb:
             let computer = server.trimmingCharacters(in: .whitespacesAndNewlines)
             let printer = share.trimmingCharacters(in: .whitespacesAndNewlines)
             let account = guest ? "" : login.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !computer.isEmpty, !printer.isEmpty, guest || !account.isEmpty else {
-                fail("Укажите сервер, общий принтер и пользователя либо выберите «Без входа».")
+            guard !computer.isEmpty, !printer.isEmpty, guest || (!account.isEmpty && !password.isEmpty) else {
+                fail("Заполните данные Windows или выберите гостевой вход")
                 return
+            }
+            guard guest || (password.utf8.count < 1023 && password.rangeOfCharacter(from: .newlines) == nil) else {
+                fail("Проверьте пароль Windows"); return
             }
             configure(["windows-smb","Windows SMB",computer,printer,account])
         case .raw:
-            let address = host.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !address.isEmpty else { fail("Введите IP-адрес или имя сервера."); return }
-            let uri = "m1132raw://\(address):9100"
-            let args = [uri, "RAW print server"]
+            guard !host.isEmpty else { fail("Введите IP-адрес или имя сервера"); return }
+            guard let ep = endpoint else { fail("Укажите порт от 1 до 65535"); return }
             busy = true
-            message = "Проверка соединения с сервером…"
-            generation += 1
+            message = "Проверяю соединение…"
             let token = generation
             Task {
-                let valid = await Commands.run(Commands.driver, ["--check-raw",uri], timeout: 3)
+                let valid = await Commands.run(Commands.driver, ["--check-raw",ep.uri], timeout: 3)
                 guard token == generation else { return }
                 guard valid.code == 0 else {
-                    fail(valid.code == 64 ? "Проверьте адрес. Порт указывать не нужно. IPv6 вводите как [fd00::1]." : valid.explanation)
+                    fail(valid.code == 64 ? "Проверьте адрес. IPv6 вводите как [fd00::1]." : valid.explanation)
                     return
                 }
-                let target = address.hasPrefix("[") ? String(address.dropFirst().dropLast()) : address
-                let probe = await Commands.run("/usr/bin/nc", ["-z","-G","2",target,"9100"], timeout: 3)
+                let probe = await Commands.run("/usr/bin/nc", ["-z","-G","2",ep.target,ep.port], timeout: 3)
                 guard token == generation else { return }
-                if probe.code == 0 { configure(args) }
-                else {
-                    busy = false
-                    message = ""
-                    pending = args
-                    offline = true
-                }
+                pending = [ep.uri, "RAW print server"]
+                if probe.code == 0 { configure(pending) }
+                else { busy = false; message = ""; offline = true }
             }
         }
     }
 
-    func confirmOffline() {
-        guard mode == .raw, !pending.isEmpty, !busy else { return }
-        configure(pending)
-    }
+    func retry(migrate: Bool = false) { configure(pending, migrate: migrate) }
 
-    private func configure(_ args: [String]) {
+    private func configure(_ args: [String], migrate: Bool = false) {
+        pending = args
+        let scan = args.first == "--list-usb"
         committing = true
         busy = true
-        message = "Настройка очереди печати…"
+        message = scan ? "Ищу принтер…" : "Настраиваю очередь…"
         Task {
-            let result = await Commands.authorize(args)
-            committing = false
-            busy = false
+            defer { committing = false; busy = false }
+            if migrate {
+                let move = await Commands.migrate()
+                guard move.code == 0 else { fail(move.explanation); return }
+            }
+            let result = await Commands.run(Commands.helper, args, secret: mode == .smb && !guest ? password : nil)
+            if result.code == 80 { message = ""; migration = true; return }
+            password = ""
+            guard result.code == 0 else {
+                fail(result.explanation); details = result.text
+                await loadStatus()
+                return
+            }
+            if scan {
+                devices = result.text.components(separatedBy: .newlines).filter { $0.hasPrefix("usb://") }
+                selected = devices.first ?? ""
+                if selected.isEmpty { fail("Принтер не найден. Проверьте USB-кабель") }
+                else { message = "" }
+                return
+            }
+            let prefs = UserDefaults.standard
+            prefs.set(mode.rawValue, forKey: "mode")
+            if mode == .raw {
+                prefs.set(host, forKey: "host")
+                prefs.set(port, forKey: "port")
+            } else if mode == .smb {
+                prefs.set(server, forKey: "server")
+                prefs.set(share, forKey: "share")
+            }
+            await loadStatus()
+            message = ready ? "Настройки сохранены" : status
+        }
+    }
+
+    func printTest() {
+        guard ready, !busy else { return }
+        generation += 1
+        committing = true
+        busy = true
+        failed = false
+        message = "Отправляю страницу…"
+        Task {
+            defer { committing = false; busy = false }
+            let before = await Commands.tail()
+            let result = await Commands.run("/usr/bin/lp", ["-d", Commands.queue, "-t", "HP M1132 Test",
+                "-o","print-color-mode=monochrome","-o","ColorModel=Gray", "-"],
+                timeout: 12, secret: "HP LaserJet M1132\n\nHP M1132 Driver  /  TEST PRINT\n\n0123456789   ABCDEFGHIJKLMNOPQRSTUVWXYZ\n\n" + String(repeating: "=", count: 60))
             guard result.code == 0 else { fail(result.explanation); return }
-            ready = true
-            message = "HP LaserJet M1132 Native настроен. Напечатайте пробную страницу."
+            details = result.text
+            message = "Отправлено в очередь"
+            for _ in 0..<8 {
+                try? await Task.sleep(nanoseconds: 550_000_000)
+                let log = await Commands.tail()
+                let marker = before.components(separatedBy: "\n").last ?? ""
+                let recent = log.components(separatedBy: marker).last ?? ""
+                if let reason = Commands.reason(recent) { fail(reason); return }
+                if recent.contains("Completed, job-impressions-completed=") { message = "Передано на печать"; return }
+            }
         }
     }
 }
 
 struct SetupView: View {
     @ObservedObject var model: SetupModel
+    @State private var showReport = false
+    private var scan: Bool { model.mode == .usb && model.selected.isEmpty }
 
     @ViewBuilder private var fields: some View {
         switch model.mode {
         case .usb:
-            Label("Прямое подключение", systemImage: "cable.connector")
-                .font(.headline)
-            if model.devices.isEmpty {
-                Text("Включите HP M1132, подключите его к Mac кабелем USB и нажмите «Найти принтер».")
-                    .foregroundStyle(.secondary)
-            } else {
-                Picker("Принтер", selection: $model.selected) {
-                    ForEach(model.devices, id: \.self) { Text($0).tag($0) }
+            HStack(spacing: 10) {
+                Image(systemName: "cable.connector").font(.title2).foregroundStyle(.secondary)
+                if model.devices.isEmpty {
+                    Text("Подключите принтер по USB").foregroundStyle(.secondary)
+                    Spacer()
+                } else {
+                    Picker("Принтер", selection: $model.selected) {
+                        ForEach(model.devices, id: \.self) { Text($0.removingPercentEncoding ?? $0).tag($0) }
+                    }.labelsHidden().lineLimit(1)
+                    Button { model.selected = ""; model.submit() } label: { Image(systemName: "arrow.clockwise") }
+                        .help("Повторить поиск")
                 }
-                Button("Повторить поиск") { model.scan() }
             }
         case .raw:
-            HStack {
-                Label("Сервер печати", systemImage: "network").font(.headline)
-                Spacer()
-                Text("TCP 9100").font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary).padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(.quaternary, in: Capsule())
+            HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Сервер").font(.callout).foregroundStyle(.secondary)
+                    TextField("IP-адрес или имя", text: $model.host).accessibilityLabel("Адрес сервера")
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Порт").font(.callout).foregroundStyle(.secondary)
+                    TextField("9100", text: $model.port).monospacedDigit().accessibilityLabel("TCP-порт")
+                }.frame(width: 82)
             }
-            TextField("IP-адрес или имя сервера", text: $model.host)
-                .textFieldStyle(.roundedBorder).controlSize(.large)
-                .accessibilityLabel("Адрес сервера")
-            Text("Укажите адрес без порта. Для IPv6 используйте квадратные скобки, например [fd00::1].")
-                .foregroundStyle(.secondary)
         case .smb:
-            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 9) {
-                GridRow {
-                    Text("Сервер Windows")
-                    TextField("PC01 или 192.168.1.10", text: $model.server)
+            HStack {
+                TextField("Сервер", text: $model.server)
+                TextField("Общий принтер", text: $model.share)
+            }
+            if !model.guest {
+                HStack {
+                    TextField("Пользователь", text: $model.login)
+                    SecureField("Пароль", text: $model.password)
                 }
-                GridRow {
-                    Text("Имя ресурса")
-                    TextField("HP1132", text: $model.share)
-                }
-                GridRow {
-                    Text("Пользователь")
-                    TextField("PC01\\ivan или DOMAIN\\ivan", text: $model.login).disabled(model.guest)
-                }
-                GridRow {
-                    Color.clear.frame(width: 1, height: 1)
-                    Toggle("Без входа", isOn: $model.guest)
-                }
-            }.textFieldStyle(.roundedBorder)
-            Text(model.guest ? "Сервер должен разрешать печать без входа." :
-                "Пароль запрашивается отдельно. Профиль хранится в системной Связке ключей и используется для всех заданий этой очереди.")
-                .font(.callout).foregroundStyle(.secondary)
+            }
+            Toggle("Гостевой вход", isOn: $model.guest).font(.callout)
+                .onChange(of: model.guest) { _ in model.password = "" }
         }
     }
 
@@ -257,79 +346,84 @@ struct SetupView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 Image(nsImage: NSApplication.shared.applicationIconImage).resizable()
-                    .frame(width: 60, height: 60).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("HP LaserJet M1132").font(.title2.bold())
-                    Text("Способ подключения").foregroundStyle(.secondary)
+                    .frame(width: 56, height: 56).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("HP LaserJet M1132").font(.system(size: 19, weight: .semibold))
+                    HStack(spacing: 6) {
+                        Circle().fill(model.ready ? Color.green : Color.secondary.opacity(0.55)).frame(width: 7, height: 7)
+                        Text(model.status).font(.callout).foregroundStyle(.secondary)
+                    }
                 }
+                Spacer()
+                Button { showReport = true } label: {
+                    Image(systemName: "waveform.path.ecg").frame(width: 22, height: 20)
+                }.buttonStyle(.borderless).help("Диагностика и журнал").accessibilityLabel("Диагностика и журнал")
             }
             Picker("Подключение", selection: $model.mode) {
                 ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .labelsHidden().pickerStyle(.segmented).disabled(model.committing)
-            VStack(alignment: .leading, spacing: 12) { fields }
-                .frame(maxWidth: .infinity, minHeight: 178, alignment: .topLeading)
-                .padding(16).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.secondary.opacity(0.16)))
+            }.labelsHidden().pickerStyle(.segmented).disabled(model.committing)
+            VStack(alignment: .leading, spacing: 10) { fields }
+                .textFieldStyle(.roundedBorder).controlSize(.large)
+                .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                .padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.secondary.opacity(0.15)))
                 .disabled(model.busy)
-            HStack(alignment: .top, spacing: 9) {
-                if model.busy { ProgressView().controlSize(.small) }
-                if model.ready { Image(systemName: "checkmark.circle.fill").foregroundColor(.green) }
-                if model.failed { Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange) }
-                ScrollView {
-                    Text(model.message).font(.callout).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(height: 48)
-                if model.failed {
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(model.message, forType: .string)
-                    } label: { Image(systemName: "doc.on.doc") }
-                    .help("Скопировать ошибку")
+            if !model.message.isEmpty {
+                HStack(spacing: 8) {
+                    if model.busy { ProgressView().controlSize(.small) }
+                    else { Image(systemName: model.failed ? "exclamationmark.triangle.fill" : "checkmark.circle")
+                            .foregroundColor(model.failed ? .orange : .green) }
+                    Text(model.message).font(.callout).lineLimit(2).help(model.message)
+                    if model.failed {
+                        Spacer()
+                        Button("Детали") { showReport = true }.buttonStyle(.link)
+                    }
                 }
             }
             Divider()
             HStack {
-                if model.ready {
-                    Link("Открыть управление", destination: URL(string: "http://localhost:8132/")!)
-                }
+                Button { model.printTest() } label: {
+                    Label("Пробная страница", systemImage: "doc.text")
+                }.help("Напечатать тестовую страницу").disabled(!model.ready || model.busy)
                 Spacer()
-                Button("Закрыть") { NSApp.terminate(nil) }.disabled(model.committing)
-                    .keyboardShortcut(.cancelAction)
-                Button(model.mode == .usb && model.selected.isEmpty ? "Найти принтер" : "Настроить") {
-                    model.submit()
-                }.keyboardShortcut(.defaultAction).disabled(model.busy)
-            }
+                Button(scan ? "Найти принтер" : "Настроить") { model.submit() }
+                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(model.busy)
+            }.controlSize(.large)
         }
-        .padding(24).frame(width: 550)
-        .alert("Сервер не отвечает на порту 9100", isPresented: $model.offline) {
-            Button("Проверить адрес", role: .cancel) {}
-            Button("Всё равно настроить") { model.confirmOffline() }
-        } message: { Text("Проверьте адрес или продолжите настройку без подключения.") }
-    }
-}
-
-struct PasswordView: View {
-    let destination: String
-    let user: String
-    @State private var password = ""
-    @FocusState private var focused: Bool
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label("Пароль Windows", systemImage: "lock.fill").font(.title3.bold())
-            Text(user + "  ·  " + destination).foregroundStyle(.secondary)
-            SecureField("Пароль учётной записи", text: $password)
-                .textFieldStyle(.roundedBorder).focused($focused)
-            HStack {
-                Spacer()
-                Button("Отмена") { exit(1) }.keyboardShortcut(.cancelAction)
-                Button("Сохранить") {
-                    guard !password.isEmpty, password.rangeOfCharacter(from: .newlines) == nil else { return }
-                    FileHandle.standardOutput.write(Data((password + "\n").utf8))
-                    exit(0)
-                }.keyboardShortcut(.defaultAction).disabled(password.isEmpty)
-            }
-        }.padding(24).frame(width: 420).onAppear { focused = true }
+        .padding(22).frame(width: 460)
+        .alert("Порт \(model.port) недоступен", isPresented: $model.offline) {
+            Button("Отмена", role: .cancel) {}
+            Button("Настроить всё равно") { model.retry() }
+        }
+        .alert("Перейти на новую версию?", isPresented: $model.migration) {
+            Button("Отмена", role: .cancel) { model.password = "" }
+            Button("Продолжить") { model.retry(migrate: true) }
+        } message: {
+            Text("Старая служба будет отключена для всех пользователей Mac. Дождитесь окончания печати. Для перехода нужны права администратора.")
+        }
+        .sheet(isPresented: $showReport) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("Диагностика").font(.title3.bold())
+                    Spacer()
+                    Button { Task { await model.diagnostics() } } label: { Image(systemName: "arrow.clockwise") }
+                        .help("Обновить")
+                }
+                ScrollView {
+                    Text(model.report.isEmpty ? "Проверяю очередь…" : model.report)
+                        .font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                }.background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                HStack {
+                    Button("Скопировать") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(model.report, forType: .string)
+                    }.disabled(model.report.isEmpty)
+                    Spacer()
+                    Button("Готово") { showReport = false }.keyboardShortcut(.defaultAction)
+                }
+            }.padding(20).frame(width: 610, height: 440).task { await model.diagnostics() }
+        }
     }
 }
 
@@ -349,13 +443,7 @@ struct DriverApp: App {
 
     var body: some Scene {
         Window("HP M1132 Driver", id: "setup") {
-            Group {
-                if args.count == 4 && args[1] == "--password" {
-                    PasswordView(destination: args[2], user: args[3])
-                } else {
-                    SetupView(model: model)
-                }
-            }
+            SetupView(model: model)
             .onAppear {
                 NSApp.setActivationPolicy(.regular)
                 NSApp.activate(ignoringOtherApps: true)
@@ -366,6 +454,7 @@ struct DriverApp: App {
             }
             .task {
                 if args.dropFirst().first == "--self-test" { await exerciseUI() }
+                else { await model.loadStatus() }
             }
         }
         .windowResizability(.contentSize)
@@ -412,6 +501,15 @@ struct DriverApp: App {
             }
         }
         guard model.host == address, !model.committing else { exit(6) }
+        model.mode = .raw
+        for bad in ["0","65536","1.5","-1","", " 80"] {
+            model.port = bad
+            guard model.endpoint == nil else { exit(8) }
+        }
+        model.port = "19100"
+        guard model.endpoint?.uri == "m1132raw://192.168.77.200:19100" else { exit(9) }
+        model.host = "[fd00::1]"
+        guard model.endpoint?.target == "fd00::1", model.endpoint?.port == "19100" else { exit(10) }
         model.mode = .smb
         model.submit()
         guard model.failed && !model.busy else { exit(7) }

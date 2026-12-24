@@ -2,41 +2,33 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>Label</key>
-	<string>com.alessia.hp-m1132-printer-app</string>
-	<key>ProgramArguments</key>
-	<array>
-		<string>/Library/PrinterApplications/HP-M1132/bin/hp-m1132-printer-app</string>
-		<string>server</string>
-	</array>
 	<key>EnvironmentVariables</key>
 	<dict>
-		<key>M1132_FOO2ZJS_NETWORK</key>
-		<string>/Library/PrinterApplications/HP-M1132/Resources/bin/foo2zjs-network</string>
-		<key>M1132_FOO2ZJS_USB</key>
-		<string>/Library/PrinterApplications/HP-M1132/Resources/bin/foo2zjs-usb</string>
-		<key>PATH</key>
-		<string>/Library/PrinterApplications/HP-M1132/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 		<key>CUPS_DATADIR</key>
-		<string>/Library/PrinterApplications/HP-M1132/Resources/cups</string>
+		<string>CUPS</string>
+		<key>PATH</key>
+		<string>/usr/bin:/bin:/usr/sbin:/sbin</string>
 		<key>XDG_CONFIG_HOME</key>
-		<string>/Library/Application Support/HP-M1132-Printer-App</string>
+		<string>STATE</string>
 	</dict>
-	<key>WorkingDirectory</key>
-	<string>/Library/Application Support</string>
-	<key>RunAtLoad</key>
-	<true/>
 	<key>KeepAlive</key>
 	<true/>
+	<key>Label</key>
+	<string>com.alessia.hp-m1132.agent</string>
 	<key>ProcessType</key>
 	<string>Background</string>
-	<key>StandardOutPath</key>
-	<string>/Library/Logs/HP-M1132-Printer-App.log</string>
-	<key>StandardErrorPath</key>
-	<string>/Library/Logs/HP-M1132-Printer-App.log</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>DRIVER</string>
+		<string>server</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
 	<key>ThrottleInterval</key>
 	<integer>10</integer>
 	<key>Umask</key>
 	<integer>63</integer>
+	<key>WorkingDirectory</key>
+	<string>STATE</string>
 </dict>
 </plist>
