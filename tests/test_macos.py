@@ -1,6 +1,7 @@
 """Integration gate on a disposable Apple Silicon runner only."""
 import http.client
 import os
+import plistlib
 from pathlib import Path
 import socket
 import struct
@@ -17,6 +18,38 @@ queue = 'HP_M1132_Native'
 
 def run(*args, **kw):
     return subprocess.run(args, text=True, timeout=40, check=True, **kw)
+
+def color_document():
+    # A one-page A4 PDF with red, blue and black vector shapes. No fonts.
+    stream = b'1 0 0 rg 70 550 180 120 re f 0 0 1 rg 270 550 180 120 re f 0 g 70 460 380 20 re f\n'
+    objects = [
+        b'<</Type /Catalog /Pages 2 0 R>>',
+        b'<</Type /Pages /Count 1 /Kids [3 0 R]>>',
+        b'<</Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources <<>> /Contents 4 0 R>>',
+        b'<</Length %d>>\nstream\n' % len(stream) + stream + b'endstream']
+    pdf = bytearray(b'%PDF-1.4\n')
+    offsets = []
+    for i, body in enumerate(objects,1):
+        offsets.append(len(pdf))
+        pdf.extend(b'%d 0 obj\n' % i + body + b'\nendobj\n')
+    xref = len(pdf)
+    pdf.extend(b'xref\n0 5\n0000000000 65535 f \n')
+    for offset in offsets: pdf.extend(b'%010d 00000 n \n' % offset)
+    pdf.extend(b'trailer\n<</Size 5 /Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n' % xref)
+    path = Path(os.environ['RUNNER_TEMP']) / 'rgb.pdf'
+    path.write_bytes(pdf)
+    return path
+
+def read_job(listener, label):
+    with listener.accept()[0] as client:
+        client.settimeout(25)
+        output = bytearray()
+        while True:
+            block = client.recv(65536)
+            if not block: break
+            output.extend(block)
+    assert b'@PJL' in output and len(output) > 250, output[:200]
+    print(label, 'RAW loopback received',len(output),'bytes on',target,flush=True)
 
 def validate(mode):
     def attr(tag, name, value):
@@ -50,19 +83,15 @@ with socket.socket() as listener:
     helper = engine / 'bin/hp-m1132-configure'
     try:
         run(helper, target)
+        plist = Path.home()/'Library/LaunchAgents/com.alessia.hp-m1132.agent.plist'
+        assert plistlib.loads(plist.read_bytes())['ProgramArguments'] == [str(engine/'bin/hp-m1132-printer-app'), 'server']
         for mode in ('monochrome','auto','auto-monochrome','bi-level','process-bi-level','process-monochrome','color','invalid-mode'):
             validate(mode)
         run('/usr/bin/lp','-d',queue,'-t','HP M1132 Test','-o','print-color-mode=monochrome',
             '-o','ColorModel=Gray','-',input='HP LaserJet M1132\nTEST PRINT\n')
-        with listener.accept()[0] as client:
-            client.settimeout(25)
-            output = bytearray()
-            while True:
-                block = client.recv(65536)
-                if not block: break
-                output.extend(block)
-        assert b'@PJL' in output and len(output) > 250, output[:200]
-        print('RAW loopback received',len(output),'bytes on',target,flush=True)
+        read_job(listener, 'Test page')
+        run('/usr/bin/lp','-d',queue,color_document())
+        read_job(listener, 'Default RGB PDF')
         time.sleep(2)
         run(helper, target)
         print('Reconfiguration OK',flush=True)

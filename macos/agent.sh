@@ -28,7 +28,7 @@ prepare_agent() {
     return 80
   fi
   /bin/cp "$BASE/agent.plist" "$pending"
-  /usr/bin/plutil -replace ProgramArguments.0 -string "$BIN" "$pending"
+  /usr/bin/plutil -insert ProgramArguments.0 -string "$BIN" "$pending"
   /usr/bin/plutil -replace WorkingDirectory -string "$STATE_BASE" "$pending"
   /usr/bin/plutil -replace EnvironmentVariables.XDG_CONFIG_HOME -string "$STATE_BASE" "$pending"
   /usr/bin/plutil -replace EnvironmentVariables.CUPS_DATADIR -string "$CUPS_DATADIR" "$pending"

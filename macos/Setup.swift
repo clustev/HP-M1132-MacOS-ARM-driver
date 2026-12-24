@@ -168,10 +168,11 @@ enum Commands {
         await loadStatus()
         let info = await Commands.run("/usr/bin/lpstat", ["-p", Commands.queue, "-o", Commands.queue], timeout: 5)
         let log = await Commands.tail()
+        let startup = await Commands.run("/usr/bin/tail", ["-n","8", (Commands.log as NSString).deletingLastPathComponent + "/agent.log"], timeout: 3)
         let lastJob = log.components(separatedBy: "Validate-Job").last ?? log
         let reason = Commands.reason(lastJob) ?? ""
         report = ["HP M1132 Driver  ·  \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")",
-                  status, details, reason, info.text, log].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                  status, details, reason, info.text, startup.code == 0 ? startup.text : "", log].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     func fail(_ reason: String) {

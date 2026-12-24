@@ -19,7 +19,6 @@
 	<string>Background</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>DRIVER</string>
 		<string>server</string>
 	</array>
 	<key>RunAtLoad</key>
