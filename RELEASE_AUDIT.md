@@ -1,3 +1,7 @@
+# Alpha 7 verification
+
+The macOS workflow exercises the packaged AppKit field editor and all three mode selectors. This does not measure a specific Mac, its input method or a physical printer.
+
 # Alpha 6 verification
 
 Use the macOS workflow for native compilation, package checks and the prerelease. The portable tests exercise the backend contract and transactional setup with substitutes for Apple services. A physical Windows share, system keychain access from launchd, USB delivery and RAW hardware require on-device validation.

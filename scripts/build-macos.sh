@@ -334,23 +334,46 @@ if ! strings "$SMOKE_ZJS_USB" | grep -q '@PJL USTATUS DEVICE = ON'; then
   exit 1
 fi
 
-osacompile -o "$STAGE/Resources/WindowsPassword.scpt" "$ROOT/macos/WindowsPassword.applescript"
-osacompile -o "$WORK/pkgroot/Applications/HP M1132 Driver.app" "$ROOT/macos/Setup.applescript"
+APP="$WORK/pkgroot/Applications/HP M1132 Driver.app"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+clang -fobjc-arc -O2 -Wall -arch arm64 -mmacosx-version-min=13.0 -framework Cocoa \
+  "$ROOT/macos/Setup.m" -o "$APP/Contents/MacOS/HP-M1132-Driver"
+python3 - "$APP/Contents/Info.plist" "$PKG_VERSION" <<'PYAPP'
+import plistlib, sys
+with open(sys.argv[1], "wb") as target:
+    plistlib.dump(dict(CFBundleName="HP M1132 Driver", CFBundleDisplayName="HP M1132 Driver",
+        CFBundleIdentifier="com.alessia.hp-m1132.setup", CFBundleExecutable="HP-M1132-Driver",
+        CFBundleVersion=sys.argv[2], CFBundleShortVersionString=sys.argv[2],
+        CFBundleIconFile="Printer.icns", CFBundlePackageType="APPL",
+        CFBundleDevelopmentRegion="ru", NSHighResolutionCapable=True,
+        LSMinimumSystemVersion="13.0", NSPrincipalClass="NSApplication"), target)
+PYAPP
 ICONSET="$WORK/Printer.iconset"
 mkdir -p "$ICONSET"
 for size in 16 32 128 256 512; do
   sips -z "$size" "$size" "$ROOT/macos/Printer.png" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
   sips -z "$((size*2))" "$((size*2))" "$ROOT/macos/Printer.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
 done
-APP="$WORK/pkgroot/Applications/HP M1132 Driver.app"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Printer.icns"
-plutil -replace CFBundleIconFile -string Printer.icns "$APP/Contents/Info.plist"
+plutil -lint "$APP/Contents/Info.plist"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$WORK/pkgroot/Applications/HP M1132 Driver.app"
 ditto "$WORK/pkgroot/Applications/HP M1132 Driver.app" "$OUT/HP M1132 Driver.app"
 
 find "$WORK/pkgroot" -name '._*' -type f -delete
-pkgbuild --root "$WORK/pkgroot" --scripts "$ROOT/macos/pkg-scripts" \
+# Always replace the previous AppleScript app in /Applications on upgrade.
+pkgbuild --analyze --root "$WORK/pkgroot" "$WORK/components.plist"
+python3 - "$WORK/components.plist" <<'PYCOMP'
+import plistlib, sys
+with open(sys.argv[1], 'rb') as f:
+    components = plistlib.load(f)
+for bundle in components:
+    if bundle["RootRelativeBundlePath"].endswith("HP M1132 Driver.app"):
+        bundle.update(BundleIsRelocatable=False, BundleOverwriteAction="upgrade")
+with open(sys.argv[1], 'wb') as f:
+    plistlib.dump(components, f)
+PYCOMP
+pkgbuild --root "$WORK/pkgroot" --component-plist "$WORK/components.plist" --scripts "$ROOT/macos/pkg-scripts" \
   --identifier com.alessia.hp-m1132-printer-app \
   --version "$PKG_VERSION" \
   --min-os-version 13.0 \

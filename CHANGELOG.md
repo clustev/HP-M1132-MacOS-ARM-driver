@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0-alpha7
+
+- Replaced AppleScript setup dialogs and the Windows password prompt with native AppKit controls. Switching modes retains entered fields.
+- Run address validation, network checks, USB discovery and authorization outside the main thread. Discard stale probe results.
+- Verify typing and switching using the packaged app on the macOS runner.
+
 ## 0.6.0-alpha6
 
 - Rebuilt from alpha5 main. Added Windows SMB with optional credentials in the System keychain, guest mode, timeout, cancellation and profile cleanup.

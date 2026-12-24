@@ -27,7 +27,7 @@ PHYSICAL_URI="${1:-}"
 LOCATION="${2:-HP M1132}"
 
 case "$PHYSICAL_URI" in
-  usb://*|m1132raw://*) ;;
+  usb://*|m1132raw://*|--list-usb) ;;
   windows-smb)
     [[ $# == 5 && -n "$3" && -n "$4" ]] || exit 64
     [[ -x /usr/libexec/cups/backend/smb ]] || {
@@ -124,7 +124,7 @@ prepare_profile() {
     [[ "$console_uid" =~ ^[0-9]+$ && "$console_uid" != 0 ]] || exit 69
     # Prompt in the user's GUI session. Only the keychain writer reads stdout.
     /bin/launchctl asuser "$console_uid" /usr/bin/sudo -n -H -u "#$console_uid" \
-      /usr/bin/osascript "$BASE/Resources/WindowsPassword.scpt" "$server/$share" "$login" | \
+      "/Applications/HP M1132 Driver.app/Contents/MacOS/HP-M1132-Driver" --password "$server/$share" "$login" | \
       "$BIN" --smb-save "$SMB_ID" "$server" "$share" "$login"
   else
     "$BIN" --smb-save "$SMB_ID" "$server" "$share" "" </dev/null
@@ -209,6 +209,15 @@ add_physical_queue() {
 [[ -x "$BIN" ]] || { echo "Printer Application binary is not installed." >&2; exit 66; }
 [[ -f "$PLIST" ]] || { echo "LaunchDaemon plist is missing." >&2; exit 66; }
 
+if [[ "$PHYSICAL_URI" == --list-usb ]]; then
+  start_service
+  "$BIN" devices -o verbose | /usr/bin/awk '
+    /^usb:\/\// { u=$0; next }
+    /^[^[:space:]]/ { u="" }
+    /M1132/ && u != "" { print u; u="" }
+  '
+  exit 0
+fi
 if [[ "$PHYSICAL_URI" == m1132raw://* ]]; then
   "$BIN" --check-raw "$PHYSICAL_URI"
 fi

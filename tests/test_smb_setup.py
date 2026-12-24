@@ -26,6 +26,7 @@ case $cmd in
     if [[ -n "$5" ]]; then read -r line && [[ "$line" == "FakePass !" ]] || exit 1;fi
     touch "saved-$2";;
   --smb-remove) rm -f "saved-$2";;
+  devices) printf '%s\n' 'usb://HP/One' '    HP M1132' 'usb://Other' '    Another printer' 'usb://HP/Two' '    HP M1132';;
   printers)
     [[ "$S" != query ]] || exit 1
     if [[ -s "$STATE" ]]; then echo HP_M1132;fi;;
@@ -75,18 +76,25 @@ def run(case):
         for command in ['/bin/launchctl', '/usr/bin/nc', '/usr/bin/lpstat', '/usr/sbin/lpadmin',
                         '/usr/sbin/cupsdisable', '/usr/sbin/cupsenable', '/usr/sbin/cupsaccept',
                         '/usr/sbin/chown', '/bin/cp', '/usr/bin/uuidgen', '/usr/bin/stat',
-                        '/usr/libexec/cups/backend/smb', '/usr/bin/sudo', '/usr/bin/osascript']:
+                        '/usr/libexec/cups/backend/smb', '/usr/bin/sudo',
+                        '/Applications/HP M1132 Driver.app/Contents/MacOS/HP-M1132-Driver']:
             p = d / 'bin' / Path(command).name
             if case != 'missing' or p.name != 'smb':
                 p.symlink_to(mock)
             script = script.replace(command, str(p))
         assert '/Library/' not in script
         args = ['windows-smb', 'Windows SMB', 'pc01', 'My HP', '' if case == 'guest' else r'DOMAIN\ivan']
+        if case == 'list':
+            args = ['--list-usb']
         if case == 'raw':
             args = ['m1132raw://pc:9100']
         r = subprocess.run(['/bin/bash', '-s', '--', *args], input=script, text=True,
                            capture_output=True, timeout=15, env=dict(os.environ, D=tmp,
                            STATE=str(state), NEW=NEW, S=case))
+        if case == 'list':
+            assert r.returncode == 0 and r.stdout.splitlines() == ['usb://HP/One', 'usb://HP/Two'], r
+            assert state.read_text() == 'old'
+            return
         ok = case in ('auth', 'guest', 'paused', 'first', 'raw')
         assert (r.returncode == 0) == ok, (case, r.returncode, r.stderr)
         if ok:
@@ -104,7 +112,7 @@ def run(case):
             expected = 'disabled' if case == 'paused' else 'enabled'
             assert (d / 'mac').read_text().strip() == expected, case
 
-for scenario in ('auth','guest','first','raw','paused','missing','cancel','keyfail','busy',
+for scenario in ('list','auth','guest','first','raw','paused','missing','cancel','keyfail','busy',
                  'query','disable','pause','snapshot','restore','add','lpadmin','verify'):
     run(scenario)
-print('Setup: 17 SMB, RAW, rollback and cancellation scenarios OK')
+print('Setup: 18 USB discovery, SMB, RAW, rollback and cancellation scenarios OK')
