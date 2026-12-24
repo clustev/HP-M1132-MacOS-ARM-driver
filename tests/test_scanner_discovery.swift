@@ -9,6 +9,7 @@ final class ScannerBrowser: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
     let expectedName: String
     var found = false
     var sessionOpened = false
+    var sessionFinished = false
     var scanFinished = false
     var scanSucceeded = false
     init(scanRequested: Bool, outputDirectory: URL, expectedName: String) {
@@ -31,6 +32,7 @@ final class ScannerBrowser: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
     func didRemove(_ device: ICDevice) {}
     func device(_ device: ICDevice, didOpenSessionWithError error: (any Error)?) {
         print("SESSION: \(error.map { String(describing: $0) } ?? "opened")")
+        sessionFinished = true
         if error == nil { sessionOpened = true }
     }
     func device(_ device: ICDevice, didCloseSessionWithError error: (any Error)?) {}
@@ -74,7 +76,7 @@ browser.browsedDeviceTypeMask = ICDeviceTypeMask(rawValue:
     ICDeviceLocationTypeMask.shared.rawValue | ICDeviceLocationTypeMask.bonjour.rawValue)!
 browser.start()
 let deadline = Date().addingTimeInterval(scanRequested ? 120 : 20)
-while Date() < deadline && (scanRequested ? !delegate.scanFinished : !delegate.found) {
+while Date() < deadline && (scanRequested ? !delegate.scanFinished : !delegate.sessionFinished) {
     RunLoop.main.run(until: Date().addingTimeInterval(0.2))
 }
 browser.stop()
