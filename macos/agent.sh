@@ -89,7 +89,7 @@ prepare_agent() {
       PENDING_PLIST=""
       return 0
     fi
-    assert_idle
+    all_idle
     /bin/launchctl bootout "$DOMAIN/$LABEL"
   fi
   check_port
@@ -98,14 +98,38 @@ prepare_agent() {
   register_agent
 }
 
+queue_state() {
+  "$QUEUE_STATE" --queue "$MAC_QUEUE"
+}
+
+admin_queue() {
+  local operation="$1" err
+  shift
+  if err=$(/usr/sbin/lpadmin "$@" 2>&1 </dev/null); then return 0; fi
+  local current
+  current="$(queue_state)" || return 73
+  if [[ "$operation" == create && "$current" != missing ]]; then echo "$err" >&2; return 73; fi
+  if [[ "$operation" != create && "$current" == missing ]]; then return 73; fi
+  /usr/bin/osascript -e 'on run argv
+    set cmd to "/usr/sbin/lpadmin"
+    repeat with arg in argv
+      set cmd to cmd & " " & quoted form of (contents of arg)
+    end repeat
+    do shell script cmd with administrator privileges
+  end run' -- "$@"
+}
+
 create_queue() {
-  # Try the user's print administration rights first. Never pass user data,
-  # a script path or any app executable to the privileged fallback.
-  local err
-  if err=$(/usr/sbin/lpadmin -p "$MAC_QUEUE" -D "HP LaserJet M1132 Native" \
-      -v "$MAC_URI" -m everywhere -o printer-is-shared=false -E 2>&1 </dev/null); then
-    return 0
-  fi
-  [[ "$("$QUEUE_STATE")" == missing ]] || { echo "$err" >&2; return 73; }
-  /usr/bin/osascript -e 'do shell script "/usr/sbin/lpadmin -p HP_M1132_Native -D \"HP LaserJet M1132 Native\" -v ipp://localhost:8132/ipp/print/HP_M1132 -m everywhere -o printer-is-shared=false -E" with administrator privileges'
+  admin_queue create -p "$MAC_QUEUE" -D "$DISPLAY_NAME" -v "$MAC_URI" -m everywhere -o printer-is-shared=false -E
+}
+
+# Preserve all generated IPP Everywhere filters and media capabilities.
+install_icon() {
+  local ppd="/etc/cups/ppd/$MAC_QUEUE.ppd" icon="${BASE%/*}/Printer.icns"
+  [[ -r "$ppd" && -r "$icon" ]] || return 0
+  [[ "$icon" != *'"'* && "$icon" != *$'\n'* && "$icon" != *'\'* ]] || return 1
+  /usr/bin/grep -Fqx "*APPrinterIconPath: \"$icon\"" "$ppd" && return 0
+  /usr/bin/sed '/^\*APPrinterIconPath:/d' "$ppd" > "$LOCK/icon.ppd" || return 1
+  printf '\n*APPrinterIconPath: "%s"\n' "$icon" >> "$LOCK/icon.ppd" || return 1
+  /usr/sbin/lpadmin -p "$MAC_QUEUE" -P "$LOCK/icon.ppd" </dev/null
 }
