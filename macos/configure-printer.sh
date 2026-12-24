@@ -2,7 +2,7 @@
 set -euo pipefail
 
 source "$(dirname "$0")/../agent.sh"
-STEP="Запуск настройщика"
+STEP="Starting setup"
 TARGET="$DOMAIN/$LABEL"
 PRINTER="HP_M1132"
 MAC_QUEUE="HP_M1132_Native"
@@ -57,7 +57,7 @@ case "$PHYSICAL_URI" in
     [[ $# == 5 && -n "$3" && -n "$4" ]] || exit 64
     DISPLAY_NAME="HP LaserJet M1132 ($3)"
     [[ -x /usr/libexec/cups/backend/smb ]] || {
-      echo "В macOS отсутствует модуль печати CUPS SMB." >&2
+      echo "The CUPS SMB printing module is missing from macOS." >&2
       exit 69
     }
     ;;
@@ -91,7 +91,7 @@ wait_service() {
   local i=0
   while ! /usr/bin/nc -z -G 1 localhost 8132 >/dev/null 2>&1; do
     if [[ -n "$CHILD" ]] && ! kill -0 "$CHILD" 2>/dev/null; then
-      echo 'Движок печати завершился при запуске. Проверьте журнал.' >&2
+      echo 'The print engine exited during startup. Check the log.' >&2
       return 1
     fi
     i=$((i + 1))
@@ -175,7 +175,7 @@ drop_profile() {
   if "$BIN" --smb-remove "$id"; then
     /bin/rm -f "$PROFILES/$id"
   else
-    echo "Не удалось удалить старый профиль SMB из Связки ключей." >&2
+    echo "Could not remove the old SMB profile from Keychain." >&2
     return 1
   fi
 }
@@ -208,7 +208,7 @@ cleanup() {
   trap - EXIT INT TERM HUP
   set +e
   if [[ "$rc" != 0 ]]; then
-    printf 'HP M1132 • %s (код %d)\n' "$STEP" "$rc" >&2
+    printf 'HP M1132 • %s (code %d)\n' "$STEP" "$rc" >&2
   fi
   if [[ "$LOCKED" == 1 ]]; then /bin/rm -f "$LOCK/probe" "$LOCK/answer"; fi
   if [[ "$TRANSACTION_OPEN" == 1 ]]; then
@@ -297,7 +297,7 @@ finish_removal() {
 }
 
 add_physical_queue() {
-  STEP="Создание очереди PAPPL"
+  STEP="Creating PAPPL queue"
   if [[ -n "$PROBE" && "$OFFLINE" == 0 ]]; then
     printf '%s\n%s\n' "$PHYSICAL_URI" "$PROBE" > "$LOCK/probe" || return 1
   fi
@@ -310,7 +310,7 @@ add_physical_queue() {
 
 [[ -x "$BIN" ]] || { echo "Printer Application binary is not installed." >&2; exit 66; }
 if [[ "$PHYSICAL_URI" == --check-idle ]]; then
-  STEP="Проверка очереди"
+  STEP="Checking queue"
   [[ -z "$(/usr/bin/lpstat -o "$MAC_QUEUE" 2>/dev/null)" ]] || exit 75
   /usr/bin/nc -z -G 1 localhost 8132 >/dev/null 2>&1 || exit 0
   if [[ "$MANAGED" == 1 ]]; then queue_exists && assert_idle || exit 75; else all_idle || exit 75; fi
@@ -357,7 +357,7 @@ if [[ "$PHYSICAL_URI" == --discover ]]; then
   SESSION=1
   PHYSICAL_URI=--list-usb
 fi
-STEP="Запуск фоновой службы"
+STEP="Starting background service"
 prepare_agent
 if [[ "$PHYSICAL_URI" == --resume ]]; then
   start_service
@@ -367,7 +367,7 @@ if [[ "$PHYSICAL_URI" == --resume ]]; then
 fi
 
 if [[ "$PHYSICAL_URI" == --list-usb ]]; then
-  STEP="Поиск USB-принтера"
+  STEP="Searching for USB printer"
   start_service
   "$BIN" devices -o verbose | /usr/bin/awk '
     /^usb:\/\// { u=$0; next }
@@ -377,19 +377,19 @@ if [[ "$PHYSICAL_URI" == --list-usb ]]; then
   exit 0
 fi
 if [[ "$PHYSICAL_URI" == m1132raw://* ]]; then
-  STEP="Проверка адреса RAW"
+  STEP="Checking RAW address"
   "$BIN" --check-raw "$PHYSICAL_URI"
   PROBE="$PHYSICAL_URI"
 fi
 if ! /bin/mkdir "$LOCK" 2>/dev/null; then
-  echo "Настройка уже запущена. Если она аварийно завершилась, проверь $LOCK/pid." >&2
+  echo "Setup is already running. If it crashed, check $LOCK/pid." >&2
   exit 75
 fi
 LOCKED=1
 echo "$$" > "$LOCK/pid"
-STEP="Запуск локальной службы PAPPL на порту 8132"
+STEP="Starting local PAPPL service on port 8132"
 start_service
-STEP="Восстановление предыдущей настройки"
+STEP="Restoring previous setup"
 recover_interrupted_transaction
 old_id=""
 if [[ "$MANAGED" == 1 ]]; then
@@ -401,20 +401,20 @@ if [[ "$MANAGED" == 1 ]]; then
   fi
 fi
 if [[ "$PHYSICAL_URI" == usb://* ]]; then
-  STEP="Принтер не найден. Проверьте USB-кабель и питание"
+  STEP="Printer not found. Check the USB cable and power"
   devices="$("$BIN" devices -o verbose)"
   /usr/bin/grep -Fxq "$PHYSICAL_URI" <<< "$devices" || exit 69
 fi
 if [[ "$PHYSICAL_URI" == windows-smb ]]; then
-  STEP="Сохранение профиля Windows в Связке ключей"
+  STEP="Saving Windows profile to Keychain"
   prepare_profile "$3" "$4" "$5"
   PROBE="m1132raw://$3:445"
 fi
 
 # Existing front-end queues have a fixed URI. Preserve their options and
 # original enabled state. Refuse to overwrite an unrelated printer.
-STEP="Запрос очереди $MAC_QUEUE в CUPS"
-[[ -x "$QUEUE_STATE" ]] || { echo "Не установлен модуль проверки очереди." >&2; exit 66; }
+STEP="Querying queue $MAC_QUEUE in CUPS"
+[[ -x "$QUEUE_STATE" ]] || { echo "Queue status helper is not installed." >&2; exit 66; }
 HAVE_MAC=0
 # A request wakes a socket-activated cupsd. Retry a transient connection
 # failure, but never treat it as permission to overwrite an existing queue.
@@ -444,9 +444,9 @@ case "$queue_info" in
     ;;
   enabled)
     HAVE_MAC=1
-    STEP="Приостановка очереди macOS"
+    STEP="Pausing macOS queue"
     if [[ -n "$(/usr/bin/lpstat -o "$MAC_QUEUE")" ]]; then
-      echo "В очереди есть задания. Дождитесь окончания печати." >&2
+      echo "The queue has active jobs. Wait for printing to finish." >&2
       exit 75
     fi
     # Some accounts can print but cannot pause a system queue. In that case
@@ -455,16 +455,16 @@ case "$queue_info" in
       CUPS_GATED=1
     fi
     ;;
-  *) echo "Неизвестное состояние очереди macOS." >&2; exit 70 ;;
+  *) echo "Unknown macOS queue state." >&2; exit 70 ;;
 esac
 
-STEP="Проверка заданий PAPPL"
+STEP="Checking PAPPL jobs"
 if queue_exists; then
   all_idle || exit 75
 
   # Quiesce PAPPL before taking the rollback copy. This flushes any pending
   # state update and gives us a coherent snapshot rather than racing its writer.
-  STEP="Сохранение текущего состояния PAPPL"
+  STEP="Saving current PAPPL state"
   stop_service
   STOPPED=1
   if [[ ! -f "$STATE" || -L "$STATE" ]]; then
@@ -480,20 +480,20 @@ if queue_exists; then
   TRANSACTION_OPEN=1
 
   # Restart from the snapshot, then perform the minimal delete/create window.
-  STEP="Перезапуск службы PAPPL"
+  STEP="Restarting PAPPL service"
   if ! restart_service; then
     exit 70
   fi
 
   # Pause before the second job check. A job that raced the first check will
   # now remain visible as non-terminal instead of starting under our feet.
-  STEP="Приостановка принтера PAPPL"
+  STEP="Pausing PAPPL printer"
   "$BIN" pause -d "$PRINTER" >/dev/null || exit 75
   if ! assert_idle; then
     exit 75
   fi
 
-  STEP="Замена физической очереди PAPPL"
+  STEP="Replacing physical PAPPL queue"
   if ! "$BIN" delete -d "$PRINTER"; then
     "$BIN" resume -d "$PRINTER" >/dev/null 2>&1 || true
     echo "Unable to delete the old PAPPL physical queue; restoring the saved state." >&2
@@ -515,18 +515,18 @@ fi
 
 if [[ "$PHYSICAL_URI" == --remove ]]; then finish_removal; fi
 if [[ -f "$LOCK/probe" ]]; then
-  STEP="Проверка сети из службы печати"
+  STEP="Checking network access from print service"
   /bin/rm -f "$LOCK/probe"
   # The worker opens its reply before PAPPL acknowledges Add-Printer.
-  [[ -f "$LOCK/answer" ]] || { echo "Перезапустите службу печати." >&2; exit 69; }
+  [[ -f "$LOCK/answer" ]] || { echo "Restart the print service." >&2; exit 69; }
   for ((i=0; i<180; i++)); do
     [[ -s "$LOCK/answer" ]] && break
     /bin/sleep 0.25
   done
   case "$(<"$LOCK/answer")" in
     Y) ;;
-    D) echo "Проверьте доступ к локальной сети и адрес принтера." >&2; exit 82 ;;
-    *) echo "Служба не смогла подключиться к серверу печати." >&2; exit 69 ;;
+    D) echo "Check local network access and the printer address." >&2; exit 82 ;;
+    *) echo "The service could not connect to the print server." >&2; exit 69 ;;
   esac
 fi
 
@@ -535,25 +535,25 @@ fi
 # impossible if the server failed to commit or expose the queue.
 queue_exists || { echo "$PRINTER was not created." >&2; exit 77; }
 if [[ "$HAVE_MAC" == 0 ]]; then
-  STEP="Создание очереди macOS через lpadmin"
+  STEP="Creating macOS queue with lpadmin"
   create_queue
   CUPS_NEW=1
 fi
-STEP="Проверка созданной очереди macOS"
+STEP="Checking the created macOS queue"
 verified="$(read_queue_state)"
 [[ "$verified" == enabled || "$verified" == paused ]] || {
-  echo "CUPS не подтвердил создание $MAC_QUEUE." >&2
+  echo "CUPS did not confirm creation of  $MAC_QUEUE." >&2
   exit 73
 }
 if [[ "$MANAGED" == 1 ]]; then
   if [[ "$HAVE_MAC" == 1 ]]; then
     admin_queue rename -p "$MAC_QUEUE" -D "$DISPLAY_NAME"
   fi
-  install_icon || echo "Не удалось обновить значок принтера." >&2
+  install_icon || echo "Could not update the printer icon." >&2
   printf '%s\n' "$1" "${3:-}" "${4:-}" "$DISPLAY_NAME" "$SMB_ID" > "$LOCK/record"
 fi
 if [[ "$CUPS_GATED" == 1 ]]; then
-  STEP="Возобновление очереди macOS"
+  STEP="Resuming macOS queue"
   /usr/sbin/cupsenable "$MAC_QUEUE"
   CUPS_GATED=0
 fi
