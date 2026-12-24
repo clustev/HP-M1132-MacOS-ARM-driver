@@ -64,8 +64,8 @@ case $cmd in
     [[ "$S" != add && "$S" != restore ]] || exit 1;;
  esac;;
  hp-m1132-queue-state)
-   if [[ "$S" == cups_down ]];then echo "CUPS недоступен" >&2;exit 69;fi
-   if [[ "$S" == conflict ]];then echo "Очередь занята" >&2;exit 73;fi
+   if [[ "$S" == cups_down ]];then echo "CUPS unavailable" >&2;exit 69;fi
+   if [[ "$S" == conflict ]];then echo "Queue busy" >&2;exit 73;fi
    if [[ "$S" == retry && ! -e retried ]];then touch retried;exit 69;fi
    if [[ "$S" == verify && -f changed ]];then exit 1;fi
    if [[ ! -f mac ]];then echo missing
@@ -147,9 +147,9 @@ def run(case):
         ok = case in ('offline','raced','transient','custom','disable','auth', 'guest', 'paused', 'first', 'raw', 'ru_raw', 'retry')
         assert (r.returncode == 0) == ok, (case, r.returncode, r.stderr)
         if case in ('cups_down','conflict'):
-            assert 'Запрос очереди' in r.stderr and ' delete' not in (d/'log').read_text(), r
+            assert 'Querying queue' in r.stderr and ' delete' not in (d/'log').read_text(), r
         if case == 'cups_down':
-            assert r.returncode == 69 and 'CUPS недоступен' in r.stderr
+            assert r.returncode == 69 and 'CUPS unavailable' in r.stderr
         if case == 'retry':
             assert (d/'retried').exists()
         if ok:
