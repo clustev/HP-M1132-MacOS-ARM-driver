@@ -17,5 +17,5 @@
   copied into this prototype.
 
 The scanner executable is a separate process from the printer application.
-Before bundling or distributing it, review the GPL terms for the final package
-and include the corresponding source and license text.
+The release bundle includes this source directory in the complete source
+archive, this provenance document, and the GPL-2.0-or-later license text.

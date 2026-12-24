@@ -97,7 +97,7 @@ assert open(sys.argv[2], "rb").read(5) == b"%PDF-"
 PY
 
 rm -f "$OUT/m1132-airscan-probe.jpeg"
-"$BUILD/test-scanner-discovery" --scan "$OUT"
+"$BUILD/test-scanner-discovery" --scan --prototype-test "$OUT"
 [[ -s "$OUT/m1132-airscan-probe.jpeg" ]]
 sips -g pixelWidth -g pixelHeight "$OUT/m1132-airscan-probe.jpeg" | grep -Eq 'pixelWidth: 1240'
 sips -g pixelWidth -g pixelHeight "$OUT/m1132-airscan-probe.jpeg" | grep -Eq 'pixelHeight: 1754'

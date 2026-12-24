@@ -1,6 +1,6 @@
-# HP M1132 Driver · 0.14.0-alpha14
+# HP M1132 Driver · 0.15.0-alpha15
 
-HP LaserJet Professional M1132 MFP · macOS 13+ · Apple Silicon · печать
+HP LaserJet Professional M1132 MFP · macOS 13+ · Apple Silicon · печать и сканирование
 
 ## Управление принтерами
 
@@ -10,6 +10,12 @@ HP LaserJet Professional M1132 MFP · macOS 13+ · Apple Silicon · печать
 
 Для удаления всех очередей драйвера, его службы и профилей используйте шестерёнку → «Удалить драйвер…».
 
+## Сканирование по USB
+
+Подключите МФУ по USB, откройте вкладку USB и включите «Включить сканирование». Служба работает в пользовательском LaunchAgent и автоматически запускается или останавливается при подключении и отключении МФУ. eSCL/AirScan публикует сканер как **HP LaserJet M1132 MFP USB** для ImageCaptureCore, «Захвата изображений» и «Просмотра». Служба поддерживает RGB, оттенки серого и чёрно-белый режимы, 150/300/600 DPI, JPEG, PNG и PDF. На физическом МФУ проверены цветной скан 150 DPI через ImageCaptureCore, grayscale 300 DPI и black-and-white 600 DPI через eSCL.
+
+На Mac, где уже установлен старый HP M1130/M1210 Scanner module, macOS может показать и его USB-запись, и новую AirScan-запись. Приложение не отключает системный компонент автоматически. На проверенном устройстве подтверждены ARM64-сборка, настоящее цветное сканирование A4 при 150 DPI и печать тестового задания после него. macOS 28 ещё не проверена.
+
 ## Установка
 
 1. Скачайте DMG из GitHub Releases. Откройте образ и перетащите HP M1132 Driver.app в «Программы». Копия также может находиться в личной папке ~/Applications. Не запускайте настройку с образа.
@@ -17,9 +23,9 @@ HP LaserJet Professional M1132 MFP · macOS 13+ · Apple Silicon · печать
 3. Выберите способ подключения и нажмите «Добавить». Разрешите фоновую работу и доступ к локальной сети, если macOS спросит.
 4. Нажмите «Пробная страница». Для печати из приложений выберите **HP LaserJet M1132 USB**, **HP LaserJet M1132 RAW** или **HP LaserJet M1132 (имя компьютера или IP)**. Кнопка с кардиограммой открывает диагностику. Перед передачей журнала проверьте его на имена документов, адреса и логины.
 
-## Обновление до alpha14
+## Обновление до alpha15
 
-Закройте предыдущую версию, замените приложение в «Программах», откройте его и нажмите «Настроить» один раз. В режиме RAW или Windows приложение и сама служба печати проверяют соединение с указанным сервером без отправки документа. При выборе «Настроить всё равно» для недоступного сервера проверка службы пропускается. При первом обращении macOS может запросить доступ к локальной сети. Если ранее доступ был запрещён, откройте настройки конфиденциальности macOS и разрешите приложению доступ к локальной сети. USB не требует такой проверки.
+Закройте предыдущую версию, замените приложение в «Программах» и откройте его. Очереди печати сохраняются. Чтобы сканировать, включите службу во вкладке USB. В режимах RAW и Windows настройка проверяет соединение с указанным сервером без отправки документа. При выборе «Настроить всё равно» для недоступного сервера проверка службы пропускается. macOS может запросить доступ к локальной сети для печати или обнаружения AirScan.
 
 Кнопка «Пробная страница» отправляет один лист A4 напрямую в локальную службу IPP одним запросом Print-Job. При временной недоступности принтера служба может повторить подключение в рамках того же задания. Если подтверждение не пришло, перед повтором проверьте журнал. Обычная печать из приложений проходит через очередь macOS с выбранными пользователем настройками.
 
@@ -44,19 +50,22 @@ HP LaserJet Professional M1132 MFP · macOS 13+ · Apple Silicon · печать
 ## Служба и удаление
 
 - ~/Library/LaunchAgents/com.alessia.hp-m1132.agent.plist
+- ~/Library/LaunchAgents/com.alessia.hp-m1132.scanner.plist — создаётся при включении сканирования
 - ~/Library/Application Support/HP M1132 Driver/driver.log
+- ~/Library/Application Support/HP M1132 Driver/scanner.log
 - Локальный IPP-сервис на localhost:8132. Состояние очереди в приложении не подтверждает физическую доступность устройства.
+- Локальный AirScan listener привязан к 127.0.0.1; служба сканера работает только при включённой настройке и подключённом USB МФУ.
 - Перед удалением приложения запустите macos/Uninstall.command из исходников, если требуется удалить очередь, регистрацию агента, его файлы и профили. Для копии вне /Applications путь определяется по plist.
 
 ## Build and verification
 
-Run ./scripts/build-macos.sh on Apple Silicon with Xcode Command Line Tools and Homebrew. The build produces a self-contained app and compressed disk image in dist/. Build and Install.command opens that image. CI checks the copied bundle after detaching the volume. The integration test uses a loopback TCP sink on a disposable GitHub runner. It cannot verify a physical MFP, a real SMB share or the interactive migration prompt.
+Run ./scripts/build-macos.sh on Apple Silicon with Xcode Command Line Tools and Homebrew. The build produces a self-contained app and compressed disk image in dist/. Build and Install.command opens that image. CI checks the copied bundle after detaching the volume and exercises the native eSCL service through ImageCaptureCore. Physical USB scan quality, a real SMB share and interactive migration prompts require hardware/manual verification.
 
 ## Data paths
 
 ### Windows printer share
 
-PAPPL converts raster jobs with the network encoder. The macOS CUPS SMB backend reads the complete ZjStream on stdin and receives credentials via its private AUTH_USERNAME and AUTH_PASSWORD environment. The PAPPL device URI contains only an opaque profile identifier. No second user-facing queue or third-party SMB client is required. The Windows queue must accept RAW print data. A successful backend exit indicates submission, not physical completion. Check the Windows queue before retrying an interrupted job. Scanning is outside the driver scope.
+PAPPL converts raster jobs with the network encoder. The macOS CUPS SMB backend reads the complete ZjStream on stdin and receives credentials via its private AUTH_USERNAME and AUTH_PASSWORD environment. The PAPPL device URI contains only an opaque profile identifier. No second user-facing queue or third-party SMB client is required. The Windows queue must accept RAW print data. A successful backend exit indicates submission, not physical completion. Check the Windows queue before retrying an interrupted job. USB scanning uses a separate native eSCL service and does not change the print transport.
 
 
 ### RAW print server

@@ -1,9 +1,9 @@
-name: USB AirScan prototype checks
+name: Native USB AirScan checks
 
 on:
   workflow_dispatch:
   push:
-    branches: [feature/usb-airscan]
+    branches: [main, feature/usb-airscan]
     paths:
       - scanner/**
       - tests/test_scanner_*

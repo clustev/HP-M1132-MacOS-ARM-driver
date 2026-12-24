@@ -2,24 +2,34 @@
 // Preview and Image Capture.
 import Foundation
 import ImageCaptureCore
+import Darwin
+
+func log(_ message: String) {
+    FileHandle.standardOutput.write(Data((message + "\n").utf8))
+}
 
 final class ScannerBrowser: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDelegate {
     let scanRequested: Bool
     let outputDirectory: URL
     let expectedName: String
+    let resolution: Int
+    let pixelDataType: ICScannerPixelDataType
     var found = false
     var sessionOpened = false
     var sessionFinished = false
     var scanFinished = false
     var scanSucceeded = false
-    init(scanRequested: Bool, outputDirectory: URL, expectedName: String) {
+    init(scanRequested: Bool, outputDirectory: URL, expectedName: String,
+         resolution: Int, pixelDataType: ICScannerPixelDataType) {
         self.scanRequested = scanRequested
         self.outputDirectory = outputDirectory
         self.expectedName = expectedName
+        self.resolution = resolution
+        self.pixelDataType = pixelDataType
     }
     func deviceBrowser(_ browser: ICDeviceBrowser, didAdd device: ICDevice, moreComing: Bool) {
         let name = device.name ?? "?"
-        print("DEVICE: \(name) type=\(device.type.rawValue) transport=\(device.transportType ?? "?") moreComing=\(moreComing)")
+        log("DEVICE: \(name) type=\(device.type.rawValue) transport=\(device.transportType ?? "?") moreComing=\(moreComing)")
         guard device.type.rawValue & ICDeviceTypeMask.scanner.rawValue != 0,
               name.contains(expectedName), let scanner = device as? ICScannerDevice else { return }
         found = true
@@ -27,22 +37,24 @@ final class ScannerBrowser: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
         scanner.requestOpenSession()
     }
     func deviceBrowser(_ browser: ICDeviceBrowser, didRemove device: ICDevice, moreGoing: Bool) {
-        print("REMOVED: \(device.name ?? "?") moreGoing=\(moreGoing)")
+        log("REMOVED: \(device.name ?? "?") moreGoing=\(moreGoing)")
     }
     func didRemove(_ device: ICDevice) {}
     func device(_ device: ICDevice, didOpenSessionWithError error: (any Error)?) {
-        print("SESSION: \(error.map { String(describing: $0) } ?? "opened")")
+        log("SESSION: \(error.map { String(describing: $0) } ?? "opened")")
         sessionFinished = true
         if error == nil { sessionOpened = true }
+        else if scanRequested { scanFinished = true }
     }
     func device(_ device: ICDevice, didCloseSessionWithError error: (any Error)?) {}
     func scannerDevice(_ scanner: ICScannerDevice, didSelect functionalUnit: ICScannerFunctionalUnit, error: (any Error)?) {
         let resolutions = functionalUnit.supportedResolutions.map(String.init).joined(separator: ",")
-        print("UNIT: \(functionalUnit.type.rawValue) resolutions=\(resolutions) size=\(functionalUnit.physicalSize) error=\(error.map { String(describing: $0) } ?? "none")")
-        guard scanRequested, error == nil else { return }
-        functionalUnit.resolution = 150
-        functionalUnit.pixelDataType = .RGB
-        functionalUnit.bitDepth = .depth8Bits
+        log("UNIT: \(functionalUnit.type.rawValue) resolutions=\(resolutions) size=\(functionalUnit.physicalSize) error=\(error.map { String(describing: $0) } ?? "none")")
+        if error != nil { scanFinished = scanRequested; return }
+        guard scanRequested else { return }
+        functionalUnit.resolution = resolution
+        functionalUnit.pixelDataType = pixelDataType
+        functionalUnit.bitDepth = pixelDataType == .BW ? .depth1Bit : .depth8Bits
         // ImageCaptureCore's physicalSize units differ across macOS releases.
         // Use the physical-width ratio to select A4 instead of assuming inches
         // or centimetres; the advertised full height is the A4 height.
@@ -56,10 +68,10 @@ final class ScannerBrowser: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
         scanner.requestScan()
     }
     func scannerDevice(_ scanner: ICScannerDevice, didScanTo url: URL) {
-        print("SAVED: \(url.path)")
+        log("SAVED: \(url.path)")
     }
     func scannerDevice(_ scanner: ICScannerDevice, didCompleteScanWithError error: (any Error)?) {
-        print("SCAN: \(error.map { String(describing: $0) } ?? "completed")")
+        log("SCAN: \(error.map { String(describing: $0) } ?? "completed")")
         scanFinished = true
         scanSucceeded = error == nil
     }
@@ -67,8 +79,22 @@ final class ScannerBrowser: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
 
 let scanRequested = CommandLine.arguments.contains("--scan")
 let outputDirectory = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first(where: { !$0.hasPrefix("--") }) ?? NSTemporaryDirectory())
-let expectedName = scanRequested ? "prototype test" : "HP LaserJet M1132"
-let delegate = ScannerBrowser(scanRequested: scanRequested, outputDirectory: outputDirectory, expectedName: expectedName)
+let expectedName = CommandLine.arguments.contains("--prototype-test") ? "prototype test" : "HP LaserJet M1132"
+func option(_ name: String, default fallback: String) -> String {
+    guard let index = CommandLine.arguments.firstIndex(of: name), index + 1 < CommandLine.arguments.count else {
+        return fallback
+    }
+    return CommandLine.arguments[index + 1]
+}
+let resolution = Int(option("--dpi", default: "150")) ?? 150
+let mode: ICScannerPixelDataType
+switch option("--mode", default: "rgb").lowercased() {
+case "bw": mode = .BW
+case "gray": mode = .gray
+default: mode = .RGB
+}
+let delegate = ScannerBrowser(scanRequested: scanRequested, outputDirectory: outputDirectory,
+                              expectedName: expectedName, resolution: resolution, pixelDataType: mode)
 let browser = ICDeviceBrowser()
 browser.delegate = delegate
 browser.browsedDeviceTypeMask = ICDeviceTypeMask(rawValue:

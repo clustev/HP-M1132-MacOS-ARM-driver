@@ -179,6 +179,30 @@ func scannerInterfacePresent() -> Bool {
     return true
 }
 
+/// A read-only first-contact probe. It does not reset settings or start the lamp.
+func probeScanner() throws -> [UInt32] {
+    let scanner = try USBScanner()
+    try scanner.send(message(0x15))
+    try scanner.drain(timeout: 1.5)
+    var locked = false
+    for _ in 0..<30 {
+        if try scanner.command(0x00).status == 0 { locked = true; break }
+        Thread.sleep(forTimeInterval: 1)
+    }
+    guard locked else { throw ScanError(description: "scanner busy (lock refused)") }
+    defer { if locked { _ = try? scanner.command(0x01) } }
+    let response = try scanner.command(0x06)
+    guard response.status == 0, response.length == 100 else {
+        throw ScanError(description: "cannot read scanner settings")
+    }
+    let block = try scanner.read(100)
+    let settings = (0..<25).map { be32(block, $0 * 4) }
+    let unlock = try scanner.command(0x01)
+    locked = false
+    guard unlock.status == 0 else { throw ScanError(description: "scanner unlock failed") }
+    return settings
+}
+
 // MARK: - Scan engine
 
 enum ColorMode: String { case rgb = "RGB24", gray = "Grayscale8", bw = "BlackAndWhite1" }
@@ -760,14 +784,27 @@ func receive(_ c: NWConnection, _ buf: Data) {
 // MARK: - Main
 
 var port: UInt16 = 18132
+var probeOnly = false
 var args = CommandLine.arguments.dropFirst().makeIterator()
 while let a = args.next() {
     switch a {
     case "--port": port = args.next().flatMap(UInt16.init) ?? port
     case "--simulate": simulateScans = true; serviceName = "HP LaserJet M1132 MFP USB (prototype test)"
+    case "--probe": probeOnly = true
     default:
-        FileHandle.standardError.write("usage: m1132-escl [--port N] [--simulate]\n".data(using: .utf8)!)
+        FileHandle.standardError.write("usage: m1132-escl [--port N] [--simulate] [--probe]\n".data(using: .utf8)!)
         exit(2)
+    }
+}
+
+if probeOnly {
+    do {
+        let settings = try probeScanner()
+        log("USB scan interface probe passed: current dpi=\(settings[3]), color type=\(settings[24]); settings read and unlocked")
+        exit(0)
+    } catch {
+        log("USB scan interface probe failed: \(error)")
+        exit(1)
     }
 }
 

@@ -8,6 +8,7 @@ on:
       - src/**
       - scripts/**
       - macos/**
+      - scanner/**
       - tests/**
       - Makefile
       - .github/workflows/macos.yml
@@ -30,6 +31,9 @@ jobs:
           LC_ALL=ru_RU.UTF-8 "$RUNNER_TEMP/queue-state"
           xcrun swiftc -swift-version 5 -parse-as-library -target arm64-apple-macos13.0 macos/Setup.swift -o "$RUNNER_TEMP/setup-test"
           "$RUNNER_TEMP/setup-test" --self-test
+      - name: Test native USB scanner service and ImageCaptureCore discovery
+        timeout-minutes: 5
+        run: bash tests/test_scanner_airscan.sh
       - name: Build and verify arm64 disk image
         run: |
           set -euo pipefail
@@ -44,14 +48,19 @@ jobs:
           codesign --verify --deep --strict "$app"
           "$app/Contents/MacOS/HP-M1132-Driver" --self-test
           python3 tests/test_macos.py "$app/Contents/Resources/Engine"
+          version="$(cat VERSION)"
+          tar -czf "dist/HP-M1132-Driver-Source-$version.tar.gz" -C "$GITHUB_WORKSPACE" \
+            Makefile VERSION LICENSE README.md THIRD_PARTY.md CHANGELOG.md RELEASE_AUDIT.md \
+            "Build and Install.command" src scripts macos scanner tests .github
           cd dist
-          shasum -a 256 *.dmg > SHA256SUMS.txt
+          shasum -a 256 *.dmg *.tar.gz > SHA256SUMS.txt
           cp ../VERSION .
       - uses: actions/upload-artifact@v4
         with:
           name: macos-arm64
           path: |
             dist/*.dmg
+            dist/*.tar.gz
             dist/SHA256SUMS.txt
             dist/VERSION
           if-no-files-found: error
@@ -78,6 +87,6 @@ jobs:
             echo "Existing release left unchanged"
             exit 0
           fi
-          gh release create "v$version" "HP-M1132-Driver-$version.dmg" SHA256SUMS.txt \
+          gh release create "v$version" "HP-M1132-Driver-$version.dmg" "HP-M1132-Driver-Source-$version.tar.gz" SHA256SUMS.txt \
             --target "$GITHUB_SHA" --prerelease --title "HP M1132 Driver $version" \
-            --notes "macOS 13+ on Apple Silicon. Separate USB, RAW TCP and Windows queues, automatic USB discovery, per-printer test pages and an updated Windows form. Replace the app in Applications, open the existing connection and update its settings to rename the legacy queue. Ad-hoc signed, not notarized. Physical printing and macOS permission prompts require manual verification."
+            --notes "macOS 13+ on Apple Silicon. Replace the app in Applications and open it. Enable scanner support in the USB tab to expose the M1132 through native ARM64 eSCL/AirScan to Image Capture and Preview; no Rosetta or HP Scanner module is used by the new service. Existing legacy HP scanner modules can appear as a second entry and are not changed automatically. Allow local network access when asked. Printing keeps its existing USB, RAW TCP and Windows paths. The test button submits one full-size A4 raster directly to the local driver. Ad-hoc signed, not notarized. Physical scan quality and macOS 28 require manual verification."
