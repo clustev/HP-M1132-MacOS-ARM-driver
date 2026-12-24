@@ -23,9 +23,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Exercise native setup controls
+      - name: Exercise SwiftUI and local CUPS query
+        timeout-minutes: 3
         run: |
-          clang -fobjc-arc -O2 -Wall -arch arm64 -mmacosx-version-min=13.0 -framework Cocoa macos/Setup.m -o "$RUNNER_TEMP/setup-test"
+          clang -Wall -O2 macos/queue-state.c -lcups -o "$RUNNER_TEMP/queue-state"
+          LC_ALL=ru_RU.UTF-8 "$RUNNER_TEMP/queue-state"
+          xcrun swiftc -swift-version 5 -parse-as-library -target arm64-apple-macos13.0 macos/Setup.swift -o "$RUNNER_TEMP/setup-test"
           "$RUNNER_TEMP/setup-test" --self-test
       - name: Build and verify arm64 installer
         run: |
@@ -37,6 +40,7 @@ jobs:
           pkgutil --expand-full "$pkg" "$RUNNER_TEMP/expanded"
           test -x "$RUNNER_TEMP/expanded/Payload/Applications/HP M1132 Driver.app/Contents/MacOS/HP-M1132-Driver"
           "$RUNNER_TEMP/expanded/Payload/Applications/HP M1132 Driver.app/Contents/MacOS/HP-M1132-Driver" --self-test
+          "$RUNNER_TEMP/expanded/Payload/Library/PrinterApplications/HP-M1132/bin/hp-m1132-queue-state"
           shasum -a 256 "$pkg" > SHA256SUMS.txt
           cp ../VERSION .
       - uses: actions/upload-artifact@v4
@@ -72,4 +76,4 @@ jobs:
           fi
           gh release create "v$version" "HP-M1132-Driver-$version.pkg" SHA256SUMS.txt \
             --target "$GITHUB_SHA" --prerelease --title "HP M1132 Driver $version" \
-            --notes "Apple Silicon. Native AppKit setup with asynchronous checks. Windows SMB, USB Direct and RAW 9100. Ad-hoc signed executables, unsigned installer. Physical printer testing pending."
+            --notes "Apple Silicon. SwiftUI setup. Read queue state directly from CUPS on all system languages. Windows SMB, USB Direct and RAW 9100. Ad-hoc signed executables, unsigned installer. Physical printer testing pending."

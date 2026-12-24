@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0-alpha8
+
+- SwiftUI setup and secure password entry for macOS 13 and later. Preserve USB, RAW 9100, Windows SMB and asynchronous probes.
+- Read printer state, device URI and queue presence through system CUPS IPP instead of matching English lpstat messages. Retry one transient connection failure.
+- Identify the setup step and allow copying the error details. Added localized first-install and unavailable CUPS regression tests.
+
 ## 0.7.0-alpha7
 
 - Replaced AppleScript setup dialogs and the Windows password prompt with native AppKit controls. Switching modes retains entered fields.

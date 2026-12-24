@@ -246,6 +246,11 @@ mkdir -p \
   "$WORK/pkgroot/Applications"
 
 cp "$ROOT/hp-m1132-printer-app" "$STAGE/bin/"
+# Use Apple's system CUPS API in a separate process, isolated from libcups3.
+env -u CPPFLAGS -u LDFLAGS xcrun clang -O2 -Wall -arch arm64 -mmacosx-version-min=13.0 \
+  "$ROOT/macos/queue-state.c" -lcups -o "$STAGE/bin/hp-m1132-queue-state"
+codesign --force --sign - "$STAGE/bin/hp-m1132-queue-state"
+codesign --verify --strict "$STAGE/bin/hp-m1132-queue-state"
 cp "$ROOT/macos/configure-printer.sh" "$STAGE/bin/hp-m1132-configure"
 cp "$WORK/src/foo2zjs-network/foo2zjs" "$STAGE/Resources/bin/foo2zjs-network"
 cp "$WORK/src/foo2zjs-usb/foo2zjs" "$STAGE/Resources/bin/foo2zjs-usb"
@@ -336,8 +341,8 @@ fi
 
 APP="$WORK/pkgroot/Applications/HP M1132 Driver.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-clang -fobjc-arc -O2 -Wall -arch arm64 -mmacosx-version-min=13.0 -framework Cocoa \
-  "$ROOT/macos/Setup.m" -o "$APP/Contents/MacOS/HP-M1132-Driver"
+xcrun swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macos13.0 \
+  "$ROOT/macos/Setup.swift" -o "$APP/Contents/MacOS/HP-M1132-Driver"
 python3 - "$APP/Contents/Info.plist" "$PKG_VERSION" <<'PYAPP'
 import plistlib, sys
 with open(sys.argv[1], "wb") as target:

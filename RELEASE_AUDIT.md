@@ -1,3 +1,7 @@
+# Alpha 8 verification
+
+Exercise the SwiftUI form before packaging and again in the expanded installer. Check the system CUPS query with a Russian locale on the macOS runner. Simulated tests cover first RAW setup, unavailable CUPS, a transient failure and a conflicting queue. Physical printing is separate.
+
 # Alpha 7 verification
 
 The macOS workflow exercises the packaged AppKit field editor and all three mode selectors. This does not measure a specific Mac, its input method or a physical printer.

@@ -1,6 +1,6 @@
 # HP M1132 Driver for macOS
 
-Alpha 7 of a PPD-less Printer Application for **HP LaserJet Professional M1132 MFP** with three transport modes.
+Alpha 8 of a PPD-less Printer Application for **HP LaserJet Professional M1132 MFP** with three transport modes.
 
 1. **RAW 9100 print server** for routers/legacy USB print servers.
 2. **USB Direct** for the M1132 connected directly to the Mac.
@@ -9,7 +9,7 @@ Alpha 7 of a PPD-less Printer Application for **HP LaserJet Professional M1132 M
 ## Подключение через Windows
 
 1. В Windows открой свойства принтера → Доступ и разреши общий доступ. Запиши имя компьютера и имя общего ресурса. У нужной учётной записи должно быть разрешение «Печать».
-2. На Mac установи HP-M1132-Driver-0.7.0-alpha7.pkg и открой «HP M1132 Driver» в Программах. Выбери «Windows (SMB)».
+2. На Mac установи HP-M1132-Driver-0.8.0-alpha8.pkg и открой «HP M1132 Driver» в Программах. Выбери «Windows (SMB)».
 3. Для \\\\PC01\\HP1132 укажи сервер `PC01` и принтер `HP1132` в разных полях. Можно указать IPv4, DNS-имя или IPv6 в квадратных скобках.
 4. Установи флажок «Без входа», если сервер уже разрешает такой доступ. Иначе введи имя пользователя, например `PC01\\ivan` или `DOMAIN\\ivan`. После авторизации администратора Mac появится отдельный запрос пароля Windows. Вводится пароль учётной записи Windows, PIN-код Windows Hello не подходит.
 5. Напечатай одну пробную страницу на **HP LaserJet M1132 Native**. Вход и разрешение печати проверяются при отправке задания. Для смены пароля заново пройди настройку.
@@ -81,7 +81,7 @@ Or run:
 
 ```sh
 ./scripts/build-macos.sh
-sudo installer -pkg dist/HP-M1132-Driver-0.7.0-alpha7.pkg -target /
+sudo installer -pkg dist/HP-M1132-Driver-0.8.0-alpha8.pkg -target /
 open "/Applications/HP M1132 Driver.app"
 ```
 
@@ -89,14 +89,14 @@ The builder pins libcups 3.0.2, PAPPL 1.4.12, libusb 1.0.30, OpenSSL 3.6.4 and t
 
 It creates:
 
-- `dist/HP-M1132-Driver-0.7.0-alpha7.pkg`
+- `dist/HP-M1132-Driver-0.8.0-alpha8.pkg`
 - `dist/HP M1132 Driver.app`
 - `dist/Uninstall HP M1132.command`
 - `dist/Diagnostics HP M1132.command`
 
 ## Setup
 
-The native AppKit installer keeps text input and mode changes local. Device discovery, address checks and setup run in the background only on request. Launch **HP M1132 Driver.app** and choose USB, RAW 9100 or Windows (SMB).
+The SwiftUI setup app keeps text input and mode changes local. Device discovery, address checks and setup run in the background only on request. Launch **HP M1132 Driver.app** and choose USB, RAW 9100 or Windows (SMB).
 
 ### USB напрямую
 
@@ -140,7 +140,7 @@ The build intentionally verifies the transport split:
 - the unused alpha2 runtime `ipptransform` binary was removed instead of pretending PAPPL 1.4.x was wired for direct PDF input.
 - OpenSSL is now pinned and statically linked, and libcups D-Bus support is disabled, removing accidental Homebrew dylib dependencies that required macOS 26.
 - the native macOS builder is forced to arm64-only for libcups/PAPPL instead of producing a broken mixed universal build against arm64-only dependencies.
-- The original script interface was superseded by a native AppKit application in alpha7.
+- The current SwiftUI app uses a local IPP query to check printer state regardless of system language.
 - package staging strips AppleDouble `._*` metadata before `pkgbuild`.
 
 ## Alpha limitations

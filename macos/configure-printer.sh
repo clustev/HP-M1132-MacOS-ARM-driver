@@ -3,6 +3,8 @@ set -euo pipefail
 
 BIN="/Library/PrinterApplications/HP-M1132/bin/hp-m1132-printer-app"
 BASE="/Library/PrinterApplications/HP-M1132"
+QUEUE_STATE="$BASE/bin/hp-m1132-queue-state"
+STEP="Запуск настройщика"
 STATE_BASE="/Library/Application Support/HP-M1132-Printer-App"
 STATE="$STATE_BASE/lib/hp-m1132-printer-app.state"
 PLIST="/Library/LaunchDaemons/com.alessia.hp-m1132-printer-app.plist"
@@ -136,6 +138,9 @@ cleanup() {
   local rc=$? keep_profile=0
   trap - EXIT INT TERM HUP
   set +e
+  if [[ "$rc" != 0 ]]; then
+    printf 'HP M1132 • %s (код %d)\n' "$STEP" "$rc" >&2
+  fi
   if [[ "$TRANSACTION_OPEN" == 1 ]]; then
     if restore_snapshot "$BACKUP"; then
       /bin/rm -f "$BACKUP"
@@ -199,6 +204,7 @@ recover_interrupted_transaction() {
 }
 
 add_physical_queue() {
+  STEP="Создание очереди PAPPL"
   "$BIN" add -d "$PRINTER" -v "$PHYSICAL_URI" -m hp_m1132_zjs \
     -o media=iso_a4_210x297mm \
     -o media-source=auto \
@@ -210,6 +216,7 @@ add_physical_queue() {
 [[ -f "$PLIST" ]] || { echo "LaunchDaemon plist is missing." >&2; exit 66; }
 
 if [[ "$PHYSICAL_URI" == --list-usb ]]; then
+  STEP="Поиск USB-принтера"
   start_service
   "$BIN" devices -o verbose | /usr/bin/awk '
     /^usb:\/\// { u=$0; next }
@@ -219,6 +226,7 @@ if [[ "$PHYSICAL_URI" == --list-usb ]]; then
   exit 0
 fi
 if [[ "$PHYSICAL_URI" == m1132raw://* ]]; then
+  STEP="Проверка адреса RAW"
   "$BIN" --check-raw "$PHYSICAL_URI"
 fi
 if ! /bin/mkdir "$LOCK" 2>/dev/null; then
@@ -227,35 +235,58 @@ if ! /bin/mkdir "$LOCK" 2>/dev/null; then
 fi
 LOCKED=1
 echo "$$" > "$LOCK/pid"
+STEP="Запуск локальной службы PAPPL на порту 8132"
 start_service
+STEP="Восстановление предыдущей настройки"
 recover_interrupted_transaction
 if [[ "$PHYSICAL_URI" == windows-smb ]]; then
+  STEP="Сохранение профиля Windows в Связке ключей"
   prepare_profile "$3" "$4" "$5"
 fi
 
 # Existing front-end queues have a fixed URI. Preserve their options and
 # original enabled state. Refuse to overwrite an unrelated printer.
+STEP="Запрос очереди HP_M1132_Native в CUPS"
+[[ -x "$QUEUE_STATE" ]] || { echo "Не установлен модуль проверки очереди." >&2; exit 66; }
 HAVE_MAC=0
-if queue_info="$(LC_ALL=C /usr/bin/lpstat -p "$MAC_QUEUE" 2>/dev/null)"; then
-  HAVE_MAC=1
-  device_info="$(LC_ALL=C /usr/bin/lpstat -v "$MAC_QUEUE")"
-  [[ "$device_info" == *": $MAC_URI" ]] || {
-    echo "$MAC_QUEUE already exists with a different URI." >&2
-    exit 73
-  }
-  if [[ "$queue_info" != *"disabled"* ]]; then
+# A request wakes a socket-activated cupsd. Retry a transient connection
+# failure, but never treat it as permission to overwrite an existing queue.
+read_queue_state() {
+  local result rc
+  if result="$("$QUEUE_STATE" 2>&1)"; then
+    printf '%s\n' "$result"
+    return 0
+  else
+    rc=$?
+  fi
+  if [[ "$rc" == 69 ]]; then
+    /bin/sleep 0.5
+    "$QUEUE_STATE"
+  else
+    printf '%s\n' "$result" >&2
+    return "$rc"
+  fi
+}
+queue_info="$(read_queue_state)"
+case "$queue_info" in
+  missing) ;;
+  paused) HAVE_MAC=1 ;;
+  enabled)
+    HAVE_MAC=1
+    STEP="Приостановка очереди macOS"
     /usr/sbin/cupsdisable "$MAC_QUEUE"
     CUPS_GATED=1
-  fi
-else
-  LC_ALL=C /usr/bin/lpstat -r | /usr/bin/grep -Fq 'scheduler is running' || exit 69
-fi
+    ;;
+  *) echo "Неизвестное состояние очереди macOS." >&2; exit 70 ;;
+esac
 
+STEP="Проверка заданий PAPPL"
 if queue_exists; then
   assert_idle || exit 75
 
   # Quiesce PAPPL before taking the rollback copy. This flushes any pending
   # state update and gives us a coherent snapshot rather than racing its writer.
+  STEP="Сохранение текущего состояния PAPPL"
   /bin/launchctl bootout "system/$LABEL" >/dev/null
   STOPPED=1
   if [[ ! -f "$STATE" || -L "$STATE" ]]; then
@@ -272,17 +303,20 @@ if queue_exists; then
   TRANSACTION_OPEN=1
 
   # Restart from the snapshot, then perform the minimal delete/create window.
+  STEP="Перезапуск службы PAPPL"
   if ! restart_service; then
     exit 70
   fi
 
   # Pause before the second job check. A job that raced the first check will
   # now remain visible as non-terminal instead of starting under our feet.
+  STEP="Приостановка принтера PAPPL"
   "$BIN" pause -d "$PRINTER" >/dev/null || exit 75
   if ! assert_idle; then
     exit 75
   fi
 
+  STEP="Замена физической очереди PAPPL"
   if ! "$BIN" delete -d "$PRINTER"; then
     "$BIN" resume -d "$PRINTER" >/dev/null 2>&1 || true
     echo "Unable to delete the old PAPPL physical queue; restoring the saved state." >&2
@@ -303,16 +337,21 @@ fi
 # impossible if the server failed to commit or expose the queue.
 queue_exists || { echo "$PRINTER was not created." >&2; exit 77; }
 if [[ "$HAVE_MAC" == 0 ]]; then
+  STEP="Создание очереди macOS через lpadmin"
   /usr/sbin/lpadmin -p "$MAC_QUEUE" -D "HP LaserJet M1132 Native" \
     -L "$LOCATION" -v "$MAC_URI" -m everywhere
   CUPS_NEW=1
   /usr/sbin/cupsaccept "$MAC_QUEUE"
   /usr/sbin/cupsenable "$MAC_QUEUE"
 fi
-/usr/bin/lpstat -p "$MAC_QUEUE" >/dev/null
-device_info="$(LC_ALL=C /usr/bin/lpstat -v "$MAC_QUEUE")"
-[[ "$device_info" == *": $MAC_URI" ]] || exit 73
+STEP="Проверка созданной очереди macOS"
+verified="$(read_queue_state)"
+[[ "$verified" == enabled || "$verified" == paused ]] || {
+  echo "CUPS не подтвердил создание HP_M1132_Native." >&2
+  exit 73
+}
 if [[ "$CUPS_GATED" == 1 ]]; then
+  STEP="Возобновление очереди macOS"
   /usr/sbin/cupsenable "$MAC_QUEUE"
   CUPS_GATED=0
 fi

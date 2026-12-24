@@ -36,12 +36,15 @@ case $cmd in
   add) echo "$5" > "$STATE"
     [[ "$S" != add && "$S" != restore ]] || exit 1;;
  esac;;
- lpstat)
-   if [[ $1 == -r ]]; then echo 'scheduler is running';exit 0;fi
-   [[ -f mac ]] || exit 1
-   if [[ $1 == -v ]]; then echo "device for HP_M1132_Native: ipp://localhost:8132/ipp/print/HP_M1132"
-   elif [[ "$S" == verify && -f changed ]];then exit 1
-   else cat mac;fi;;
+ hp-m1132-queue-state)
+   if [[ "$S" == cups_down ]];then echo "CUPS недоступен" >&2;exit 69;fi
+   if [[ "$S" == conflict ]];then echo "Очередь занята" >&2;exit 73;fi
+   if [[ "$S" == retry && ! -e retried ]];then touch retried;exit 69;fi
+   if [[ "$S" == verify && -f changed ]];then exit 1;fi
+   if [[ ! -f mac ]];then echo missing
+   elif grep -q disabled mac;then echo paused
+   else echo enabled;fi;;
+ lpstat) echo 'планировщик запущен';exit 1;;
  lpadmin) if [[ $1 == -x ]];then rm -f mac;exit 0;fi
     [[ "$S" != lpadmin ]] || exit 1; echo enabled > mac;;
  cupsdisable) [[ "$S" != disable ]] || exit 1;echo disabled > mac; touch changed;;
@@ -60,7 +63,7 @@ def run(case):
         profiles = d / 'state/lib/smb-profiles'
         state = d / 'state/lib/hp-m1132-printer-app.state'
         state.write_text('' if case == 'first' else 'old')
-        if case not in ('first', 'lpadmin'):
+        if case not in ('first', 'lpadmin', 'ru_raw', 'retry', 'cups_down'):
             (d / 'mac').write_text('disabled' if case == 'paused' else 'enabled')
         (d / 'service').write_text('up')
         (d / 'plist').touch()
@@ -70,6 +73,7 @@ def run(case):
         mock.write_text(MOCK)
         mock.chmod(0o755)
         (d / 'base/bin/hp-m1132-printer-app').symlink_to(mock)
+        (d / 'base/bin/hp-m1132-queue-state').symlink_to(mock)
         script = SOURCE.replace('/Library/PrinterApplications/HP-M1132', str(d/'base'))
         script = script.replace('/Library/Application Support/HP-M1132-Printer-App', str(d/'state'))
         script = script.replace('/Library/LaunchDaemons/com.alessia.hp-m1132-printer-app.plist', str(d/'plist'))
@@ -86,8 +90,8 @@ def run(case):
         args = ['windows-smb', 'Windows SMB', 'pc01', 'My HP', '' if case == 'guest' else r'DOMAIN\ivan']
         if case == 'list':
             args = ['--list-usb']
-        if case == 'raw':
-            args = ['m1132raw://pc:9100']
+        if case in ('raw', 'ru_raw', 'retry', 'cups_down', 'conflict'):
+            args = ['m1132raw://192.168.77.200:9100']
         r = subprocess.run(['/bin/bash', '-s', '--', *args], input=script, text=True,
                            capture_output=True, timeout=15, env=dict(os.environ, D=tmp,
                            STATE=str(state), NEW=NEW, S=case))
@@ -95,10 +99,16 @@ def run(case):
             assert r.returncode == 0 and r.stdout.splitlines() == ['usb://HP/One', 'usb://HP/Two'], r
             assert state.read_text() == 'old'
             return
-        ok = case in ('auth', 'guest', 'paused', 'first', 'raw')
+        ok = case in ('auth', 'guest', 'paused', 'first', 'raw', 'ru_raw', 'retry')
         assert (r.returncode == 0) == ok, (case, r.returncode, r.stderr)
+        if case in ('cups_down','conflict'):
+            assert 'Запрос очереди' in r.stderr and ' delete' not in (d/'log').read_text(), r
+        if case == 'cups_down':
+            assert r.returncode == 69 and 'CUPS недоступен' in r.stderr
+        if case == 'retry':
+            assert (d/'retried').exists()
         if ok:
-            expected = args[0] if case == 'raw' else 'm1132smb://localhost/' + NEW
+            expected = args[0] if case in ('raw','ru_raw','retry') else 'm1132smb://localhost/' + NEW
             assert state.read_text().strip() == expected, case
         elif case != 'restore':
             assert state.read_text() == 'old', case
@@ -112,7 +122,7 @@ def run(case):
             expected = 'disabled' if case == 'paused' else 'enabled'
             assert (d / 'mac').read_text().strip() == expected, case
 
-for scenario in ('list','auth','guest','first','raw','paused','missing','cancel','keyfail','busy',
+for scenario in ('ru_raw','cups_down','retry','conflict','list','auth','guest','first','raw','paused','missing','cancel','keyfail','busy',
                  'query','disable','pause','snapshot','restore','add','lpadmin','verify'):
     run(scenario)
-print('Setup: 18 USB discovery, SMB, RAW, rollback and cancellation scenarios OK')
+print('Setup: 22 USB discovery, SMB, RAW, rollback and cancellation scenarios OK')

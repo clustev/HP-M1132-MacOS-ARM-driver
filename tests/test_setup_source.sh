@@ -1,15 +1,15 @@
 #!/bin/bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SETUP="$ROOT/macos/Setup.m"
+SETUP="$ROOT/macos/Setup.swift"
 DIAG="$ROOT/macos/Diagnostics.command"
 CONFIGURE="$ROOT/macos/configure-printer.sh"
 
 # No modal AppleScript text fields or synchronous command execution on input.
-grep -Fq 'NSSegmentedControl' "$SETUP"
-grep -Fq 'NSSecureTextField' "$SETUP"
-grep -Fq 'dispatch_async(dispatch_get_global_queue' "$SETUP"
-grep -Fq 'dispatch_async(dispatch_get_main_queue' "$SETUP"
+grep -Fq 'pickerStyle(.segmented)' "$SETUP"
+grep -Fq 'SecureField(' "$SETUP"
+grep -Fq 'DispatchQueue.global(qos: .userInitiated).async' "$SETUP"
+grep -Fq '@MainActor final class SetupModel' "$SETUP"
 grep -Fq 'Порт указывать не нужно.' "$SETUP"
 grep -Fq 'IPv6 вводите как [fd00::1].' "$SETUP"
 if grep -Eq 'display dialog|choose from list|controlTextDidChange:' "$SETUP"; then
