@@ -27,6 +27,12 @@ if [[ "${1:-}" == --session ]]; then
   SESSION=1
   shift
 fi
+PROBE=""
+OFFLINE=0
+if [[ "${1:-}" == --offline ]]; then
+  OFFLINE=1
+  shift
+fi
 PHYSICAL_URI="${1:-}"
 LOCATION="${2:-HP M1132}"
 
@@ -166,6 +172,7 @@ cleanup() {
   if [[ "$rc" != 0 ]]; then
     printf 'HP M1132 • %s (код %d)\n' "$STEP" "$rc" >&2
   fi
+  if [[ "$LOCKED" == 1 ]]; then /bin/rm -f "$LOCK/probe" "$LOCK/answer"; fi
   if [[ "$TRANSACTION_OPEN" == 1 ]]; then
     if restore_snapshot "$BACKUP"; then
       /bin/rm -f "$BACKUP"
@@ -239,6 +246,9 @@ recover_interrupted_transaction() {
 
 add_physical_queue() {
   STEP="Создание очереди PAPPL"
+  if [[ -n "$PROBE" && "$OFFLINE" == 0 ]]; then
+    printf '%s\n%s\n' "$PHYSICAL_URI" "$PROBE" > "$LOCK/probe" || return 1
+  fi
   "$BIN" add -d "$PRINTER" -v "$PHYSICAL_URI" -m hp_m1132_zjs \
     -o media=iso_a4_210x297mm \
     -o media-source=auto \
@@ -275,6 +285,7 @@ fi
 if [[ "$PHYSICAL_URI" == m1132raw://* ]]; then
   STEP="Проверка адреса RAW"
   "$BIN" --check-raw "$PHYSICAL_URI"
+  PROBE="$PHYSICAL_URI"
 fi
 if ! /bin/mkdir "$LOCK" 2>/dev/null; then
   echo "Настройка уже запущена. Если она аварийно завершилась, проверь $LOCK/pid." >&2
@@ -289,6 +300,7 @@ recover_interrupted_transaction
 if [[ "$PHYSICAL_URI" == windows-smb ]]; then
   STEP="Сохранение профиля Windows в Связке ключей"
   prepare_profile "$3" "$4" "$5"
+  PROBE="m1132raw://$3:445"
 fi
 
 # Existing front-end queues have a fixed URI. Preserve their options and
@@ -383,6 +395,22 @@ else
   [[ $? == 1 ]] || exit 70
   add_physical_queue
   FIRST_ADD=1
+fi
+
+if [[ -f "$LOCK/probe" ]]; then
+  STEP="Проверка сети из службы печати"
+  /bin/rm -f "$LOCK/probe"
+  # The worker opens its reply before PAPPL acknowledges Add-Printer.
+  [[ -f "$LOCK/answer" ]] || { echo "Перезапустите службу печати." >&2; exit 69; }
+  for ((i=0; i<180; i++)); do
+    [[ -s "$LOCK/answer" ]] && break
+    /bin/sleep 0.25
+  done
+  case "$(<"$LOCK/answer")" in
+    Y) ;;
+    D) echo "Проверьте доступ к локальной сети и адрес принтера." >&2; exit 82 ;;
+    *) echo "Служба не смогла подключиться к серверу печати." >&2; exit 69 ;;
+  esac
 fi
 
 # Do not discard the rollback snapshot until the replacement physical queue is

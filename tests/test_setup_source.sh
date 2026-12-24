@@ -18,7 +18,9 @@ if grep -Eq 'display dialog|choose from list|controlTextDidChange:' "$SETUP"; th
 fi
 
 grep -Fq 'ep.target,ep.port' "$SETUP"
-grep -Fq 'print-color-mode=monochrome' "$SETUP"
+grep -Fq '"print-color-mode", NULL, "monochrome"' "$ROOT/macos/queue-state.c"
+grep -Fq '["--test", raster]' "$SETUP"
+! grep -Fq '"/usr/bin/lp"' "$SETUP"
 grep -Fq 'func diagnostics()' "$SETUP"
 grep -Fq 'func printTest()' "$SETUP"
 

@@ -48,6 +48,19 @@ case $cmd in
   pause) [[ "$S" != pause ]] || exit 1;;
   delete) : > "$STATE";;
   add) echo "$5" > "$STATE"
+    dir="$D/state/lib/configuring"
+    if [[ "$S" == offline ]]; then
+      [[ ! -e "$dir/probe" ]] || exit 1
+    else
+      [[ "$(head -1 "$dir/probe")" == "$5" ]] || exit 1
+      if [[ "$5" == m1132raw* ]]; then expected="$5"; else expected="m1132raw://pc01:445"; fi
+      [[ "$(tail -1 "$dir/probe")" == "$expected" ]] || exit 1
+      case "$S" in
+        denied) printf D > "$dir/answer";;
+        unverified) ;;
+        *) printf Y > "$dir/answer";;
+      esac
+    fi
     [[ "$S" != add && "$S" != restore ]] || exit 1;;
  esac;;
  hp-m1132-queue-state)
@@ -109,6 +122,9 @@ def run(case):
             args = ['--list-usb']
         if case in ('transient','raced','legacy','refusal','custom','raw', 'ru_raw', 'retry', 'cups_down', 'conflict'):
             args = ['m1132raw://192.168.77.200:' + ('19100' if case == 'custom' else '9100')]
+        if case in ('denied', 'unverified', 'offline'):
+            args = ['m1132raw://192.168.77.200:9100']
+            if case == 'offline': args.insert(0, '--offline')
         test_file = d / 'configure'
         test_file.write_text(script)
         r = subprocess.run(['/bin/bash', str(test_file), *args], input='' if case == 'cancel' else 'FakePass !\n', text=True,
@@ -126,7 +142,9 @@ def run(case):
             assert r.returncode == 0 and r.stdout.splitlines() == ['usb://HP/One', 'usb://HP/Two'], r
             assert state.read_text() == 'old'
             return
-        ok = case in ('raced','transient','custom','disable','auth', 'guest', 'paused', 'first', 'raw', 'ru_raw', 'retry')
+        if case in ('denied', 'unverified'):
+            assert r.returncode == (82 if case == 'denied' else 69), r
+        ok = case in ('offline','raced','transient','custom','disable','auth', 'guest', 'paused', 'first', 'raw', 'ru_raw', 'retry')
         assert (r.returncode == 0) == ok, (case, r.returncode, r.stderr)
         if case in ('cups_down','conflict'):
             assert 'Запрос очереди' in r.stderr and ' delete' not in (d/'log').read_text(), r
@@ -136,6 +154,7 @@ def run(case):
             assert (d/'retried').exists()
         if ok:
             expected = args[0] if case in ('transient','raced','legacy','refusal','custom','raw','ru_raw','retry') else 'm1132smb://localhost/' + NEW
+            if case == 'offline': expected = args[1]
             assert state.read_text().strip() == expected, case
         elif case != 'restore':
             assert state.read_text() == 'old', case
@@ -149,7 +168,7 @@ def run(case):
             expected = 'disabled' if case == 'paused' else 'enabled'
             assert (d / 'mac').read_text().strip() == expected, case
 
-for scenario in ('raced','transient','refusal','legacy','custom','cups_busy','ru_raw','cups_down','retry','conflict','list','auth','guest','first','raw','paused','missing','cancel','keyfail','busy',
+for scenario in ('denied','unverified','offline','raced','transient','refusal','legacy','custom','cups_busy','ru_raw','cups_down','retry','conflict','list','auth','guest','first','raw','paused','missing','cancel','keyfail','busy',
                  'query','disable','pause','snapshot','restore','add','lpadmin','verify'):
     run(scenario)
-print('Setup: 28 USB discovery, SMB, RAW, rollback and cancellation scenarios OK')
+print('Setup: 31 USB discovery, SMB, RAW, rollback and cancellation scenarios OK')

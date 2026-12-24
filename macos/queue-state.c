@@ -2,6 +2,8 @@
 // Keep the machine-readable output independent of macOS display language.
 #include <cups/cups.h>
 #include <stdio.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <string.h>
 #include <strings.h>
 
@@ -46,7 +48,62 @@ static int inspect(ipp_t *response) {
   return 0;
 }
 
-int main(void) {
+// The diagnostic sheet goes straight to the local driver. No scheduler
+// resubmission, no settings from lpoptions and no retry on a lost response.
+static int send_test(const char *file) {
+  const char *path = "/ipp/print/HP_M1132";
+  FILE *fp = fopen(file, "rb");
+  if (!fp) return 66;
+  struct stat st;
+  if (fstat(fileno(fp), &st) || st.st_size <= 0 || st.st_size > 16 * 1024 * 1024) {
+    fclose(fp);
+    return 66;
+  }
+  http_t *http = httpConnect2("localhost", 8132, NULL, AF_UNSPEC, HTTP_ENCRYPTION_NEVER, 1, 3000, NULL);
+  if (!http) {
+    fclose(fp);
+    fputs("Служба печати недоступна.\n", stderr);
+    return 69;
+  }
+  ipp_t *request = ippNewRequest(IPP_OP_PRINT_JOB);
+  ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL,
+               "ipp://localhost:8132/ipp/print/HP_M1132");
+  ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name", NULL, cupsUser());
+  ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_NAME, "job-name", NULL, "HP M1132 Test");
+  ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_MIMETYPE, "document-format", NULL, "image/pwg-raster");
+  ippAddInteger(request, IPP_TAG_JOB, IPP_TAG_INTEGER, "copies", 1);
+  ippAddString(request, IPP_TAG_JOB, IPP_TAG_KEYWORD, "print-color-mode", NULL, "monochrome");
+  ippAddString(request, IPP_TAG_JOB, IPP_TAG_KEYWORD, "media", NULL, "iso_a4_210x297mm");
+  ippAddString(request, IPP_TAG_JOB, IPP_TAG_KEYWORD, "sides", NULL, "one-sided");
+  size_t left = (size_t)st.st_size;
+  http_status_t status = cupsSendRequest(http, request, path, ippLength(request) + left);
+  ippDelete(request);
+  char buf[65536];
+  while (left && status == HTTP_STATUS_CONTINUE) {
+    size_t n = fread(buf, 1, left < sizeof(buf) ? left : sizeof(buf), fp);
+    if (!n) break;
+    status = cupsWriteRequestData(http, buf, n);
+    left -= n;
+  }
+  fclose(fp);
+  ipp_t *reply = !left && status == HTTP_STATUS_CONTINUE ? cupsGetResponse(http, path) : NULL;
+  int rc = 75;
+  if (reply && ippGetStatusCode(reply) <= IPP_STATUS_OK_CONFLICTING) {
+    ipp_attribute_t *id = ippFindAttribute(reply, "job-id", IPP_TAG_INTEGER);
+    if (id && ippGetInteger(id, 0) > 0) {
+      printf("%d\n", ippGetInteger(id, 0));
+      rc = 0;
+    }
+  }
+  if (rc) fputs("Нет подтверждения от службы. Проверьте очередь перед повтором.\n", stderr);
+  ippDelete(reply);
+  httpClose(http);
+  return rc;
+}
+
+int main(int argc, char **argv) {
+  if (argc == 3 && !strcmp(argv[1], "--test")) return send_test(argv[2]);
+  if (argc != 1) return 64;
   const char *attrs[] = {"printer-name", "device-uri", "printer-state"};
   ipp_t *request = ippNewRequest(IPP_OP_CUPS_GET_PRINTERS);
   ippAddStrings(request, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes",

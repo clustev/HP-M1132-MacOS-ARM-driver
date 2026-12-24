@@ -251,6 +251,7 @@ mkdir -p "$APP/Contents/MacOS" "$STAGE/bin" "$STAGE/Resources/bin" "$STAGE/Resou
   "$STAGE/Resources/src" "$STAGE/Resources/licenses" "$STAGE/lib"
 cp "$ROOT/macos/agent.sh" "$ROOT/macos/hp-m1132-printer-app.conf" "$STAGE/"
 cp "$ROOT/macos/com.alessia.hp-m1132-printer-app.plist" "$STAGE/agent.plist"
+plutil -insert EnvironmentVariables.M1132_BUILD -string "$VERSION" "$STAGE/agent.plist"
 plutil -lint "$STAGE/agent.plist"
 cp "$ROOT/hp-m1132-printer-app" "$STAGE/bin/"
 # Use Apple's system CUPS API in a separate process, isolated from libcups3.
@@ -363,7 +364,10 @@ for size in 16 32 128 256 512; do
   sips -z "$((size*2))" "$((size*2))" "$ROOT/macos/Printer.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Printer.icns"
-xcrun swift "$ROOT/scripts/test-page.swift" "$APP/Contents/Resources/TestPage.pdf" "$VERSION"
+xcrun swift "$ROOT/scripts/test-page.swift" "$WORK/TestPage.pdf" "$VERSION"
+env -u CPPFLAGS -u LDFLAGS xcrun clang -O2 -Wall "$ROOT/scripts/test-raster.c" \
+  -framework CoreGraphics -framework CoreFoundation -lcups -o "$WORK/test-raster"
+"$WORK/test-raster" "$WORK/TestPage.pdf" "$APP/Contents/Resources/TestPage.pwg"
 plutil -lint "$APP/Contents/Info.plist"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"

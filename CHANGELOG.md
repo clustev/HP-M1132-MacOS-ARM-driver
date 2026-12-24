@@ -1,3 +1,9 @@
+## 0.12.0-alpha12
+
+- During RAW and Windows setup, the active print service also connects to the selected host without sending print data. Wait for access before committing the new configuration.
+- Submit one bundled A4 PWG raster to local PAPPL with a single Print-Job request. Show feedback for its job ID. Leave regular CUPS jobs unchanged.
+- Verify zero-byte service probes in both launch modes and one completed test job after a failed first TCP connection.
+
 ## 0.11.0-alpha11
 
 - Perform a native Network.framework TCP preflight during RAW and SMB setup. Keep it alive while macOS asks for Local Network permission. Associate the user agent with the app.

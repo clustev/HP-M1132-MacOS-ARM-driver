@@ -229,16 +229,12 @@ final class PrintSession {
 }
 
 enum TestPrint {
-    static func send(_ pdf: String) async -> Reply {
+    static func send(_ raster: String) async -> Reply {
         let idle = await Commands.run(Commands.helper, ["--check-idle"], timeout: 8)
         guard idle.code == 0 else {
             return Reply(code: 75, text: "Проверьте очередь. Пробная страница не отправлена.")
         }
-        let args = ["-d", Commands.queue, "-t", "HP M1132 Test", "-n", "1",
-                    "-o", "copies=1", "-o", "page-ranges=1", "-o", "sides=one-sided",
-                    "-o", "job-sheets=none,none", "-o", "number-up=1",
-                    "-o", "print-color-mode=monochrome", "-o", "ColorModel=Gray", pdf]
-        return await Commands.run("/usr/bin/lp", args, timeout: 15)
+        return await Commands.run(Commands.bin + "hp-m1132-queue-state", ["--test", raster], timeout: 60)
     }
 }
 
@@ -270,6 +266,7 @@ enum TestPrint {
     @Published var awaitingAccess = false
     @Published var accessBlocked = false
     private let probe = NetworkProbe()
+    private var configureOffline = false
     private var lastTest: TimeInterval = -.infinity
     var offlinePort: String { mode == .smb ? "445" : port }
     @Published var migration = false
@@ -359,12 +356,13 @@ enum TestPrint {
         guard token == generation else { return }
         awaitingAccess = false
         pending = args
+        configureOffline = false
         switch outcome {
         case .connected: configure(args)
         case .denied:
             accessBlocked = true
             fail("Откройте доступ к локальной сети и повторите настройку")
-        case .offline: busy = false; message = ""; offline = true
+        case .offline: configureOffline = true; busy = false; message = ""; offline = true
         case .cancelled: busy = false; message = ""
         }
     }
@@ -431,8 +429,10 @@ enum TestPrint {
         configure(pending)
     }
 
-    private func runSetup(_ args: [String], scan: Bool) async -> Reply {
-        let secret = mode == .smb && !guest && args.first == "windows-smb" ? password : nil
+    private func runSetup(_ original: [String], scan: Bool) async -> Reply {
+        let skip = configureOffline && (original.first == "windows-smb" || original.first?.hasPrefix("m1132raw://") == true)
+        let args = skip ? ["--offline"] + original : original
+        let secret = mode == .smb && !guest && original.first == "windows-smb" ? password : nil
         guard useSession else { return await Commands.run(Commands.helper, args, secret: secret) }
         if let prior = session, prior.process.isRunning {
             let idle = await Commands.run(Commands.helper, ["--check-idle"], timeout: 8)
@@ -472,6 +472,13 @@ enum TestPrint {
                 guard move.code == 0 else { fail(move.explanation); return }
             }
             let result = await runSetup(args, scan: scan)
+            if result.code == 82 {
+                accessBlocked = true
+                fail("Проверьте доступ службы к локальной сети и адрес сервера")
+                details = result.text
+                await loadStatus()
+                return
+            }
             if result.code == 81 {
                 registrationError = result.text
                 message = ""
@@ -525,22 +532,28 @@ enum TestPrint {
         message = "Отправляю страницу…"
         Task {
             defer { committing = false; busy = false }
-            let before = await Commands.tail()
-            guard let pdf = Bundle.main.path(forResource: "TestPage", ofType: "pdf") else {
+            guard let page = Bundle.main.path(forResource: "TestPage", ofType: "pwg") else {
                 fail("Не найден файл пробной страницы"); return
             }
-            let result = await TestPrint.send(pdf)
-            guard result.code == 0 else { fail(result.explanation); return }
+            let result = await TestPrint.send(page)
             lastTest = ProcessInfo.processInfo.systemUptime
-            details = result.text
-            message = "Отправлено в очередь"
-            for _ in 0..<8 {
-                try? await Task.sleep(nanoseconds: 550_000_000)
+            guard result.code == 0, let id = Int(result.text) else {
+                fail(result.text.isEmpty ? "Проверьте очередь перед повтором" : result.explanation)
+                return
+            }
+            details = "HP M1132 Test · #\(id)"
+            message = "Задание №\(id) принято"
+            // A device connection error can be transient. Follow this job
+            // only and never resubmit on timeout or a missing log entry.
+            for _ in 0..<12 {
                 let log = await Commands.tail()
-                let marker = before.components(separatedBy: "\n").last ?? ""
-                let recent = log.components(separatedBy: marker).last ?? ""
-                if let reason = Commands.reason(recent) { fail(reason); return }
-                if recent.contains("Completed, job-impressions-completed=") { message = "Передано на печать"; return }
+                let lines = log.components(separatedBy: .newlines).filter { $0.contains("[Job \(id)]") }
+                if let line = lines.last(where: { $0.contains("Completed,") || $0.contains("Aborted") || $0.contains("Canceled") || $0.contains("ZjStream job failed") }) {
+                    if line.contains("Completed,") { message = "Передано на печать" }
+                    else { fail(Commands.reason(lines.joined(separator: "\n")) ?? "Задание не выполнено") }
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 550_000_000)
             }
         }
     }

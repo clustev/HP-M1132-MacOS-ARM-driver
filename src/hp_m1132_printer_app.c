@@ -6,6 +6,8 @@
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <pthread.h>
+#include <time.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -20,7 +22,7 @@
 #include "smb.h"
 
 #ifndef VERSION
-#  define VERSION "0.11.0-alpha11"
+#  define VERSION "0.12.0-alpha12"
 #endif
 #if CUPS_VERSION_MAJOR < 3
 #  define cups_page_header_t cups_page_header2_t
@@ -41,29 +43,18 @@ typedef struct {
   int fd;
 } m1132_raw_device_t;
 
-static bool m1132_raw_open(pappl_device_t *device, const char *device_uri, const char *name) {
-  char host[256], port_string[16];
-  int port, fd = -1, saved_errno = ECONNREFUSED;
+static int connect_tcp(const char *host, int port, int *gai) {
+  char port_string[16];
+  int fd = -1, saved_errno = ECONNREFUSED;
   struct addrinfo hints, *addrs = NULL, *addr;
-  m1132_raw_device_t *raw = NULL;
-  (void)name;
-
-  if (!m1132_parse_raw_uri(device_uri, host, sizeof(host), &port)) {
-    papplDeviceError(device, "Invalid M1132 RAW URI '%s'.", device_uri ? device_uri : "(null)");
-    return false;
-  }
-
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
   hints.ai_protocol = IPPROTO_TCP;
   snprintf(port_string, sizeof(port_string), "%d", port);
 
-  int gai = getaddrinfo(host, port_string, &hints, &addrs);
-  if (gai != 0) {
-    papplDeviceError(device, "Unable to resolve RAW host '%s': %s", host, gai_strerror(gai));
-    return false;
-  }
+  *gai = getaddrinfo(host, port_string, &hints, &addrs);
+  if (*gai != 0) return -1;
 
   for (addr = addrs; addr; addr = addr->ai_next) {
     fd = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
@@ -116,8 +107,100 @@ static bool m1132_raw_open(pappl_device_t *device, const char *device_uri, const
   }
   freeaddrinfo(addrs);
 
+  if (fd < 0) errno = saved_errno;
+  return fd;
+}
+
+/* Only the server that actually delivers jobs can prove it has LAN access.
+ * The helper arms one request during "add", never during normal state load.
+ * Hold the reply file open so a late worker cannot answer a later setup. */
+typedef struct {
+  char host[256];
+  int port, reply;
+} network_check_t;
+
+static void *check_connection(void *arg) {
+  network_check_t *check = arg;
+  char status = 'F';
+  struct timespec start, now;
+  clock_gettime(CLOCK_MONOTONIC, &start);
+  for (;;) {
+    int gai, fd = connect_tcp(check->host, check->port, &gai);
+    if (fd >= 0) {
+      close(fd); /* zero bytes, never submit a job */
+      status = 'Y';
+      break;
+    }
+    int err = errno;
+    if (gai || (err != EHOSTUNREACH && err != ENETUNREACH && err != EHOSTDOWN &&
+                err != ENETDOWN && err != EPERM && err != EACCES)) break;
+    /* macOS can return EHOSTUNREACH while its privacy dialog is open. */
+    status = 'D';
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (now.tv_sec - start.tv_sec >= 35) break;
+    sleep(1);
+  }
+  fprintf(stderr, "M1132 network preflight pid=%ld result=%c\n", (long)getpid(), status);
+  (void)write(check->reply, &status, 1);
+  close(check->reply);
+  free(check);
+  return NULL;
+}
+
+static bool serving;
+static void check_during_add(const char *uri) {
+  if (!serving || !uri) return;
+  int dir = open("lib/configuring", O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (dir < 0) return;
+  int request = openat(dir, "probe", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  char expected[320], target[320];
+  FILE *fp = request < 0 ? NULL : fdopen(request, "r");
+  if (!fp) {
+    if (request >= 0) close(request);
+    close(dir);
+    return;
+  }
+  bool match = fgets(expected, sizeof(expected), fp) && fgets(target, sizeof(target), fp);
+  fclose(fp);
+  if (match) {
+    expected[strcspn(expected, "\n")] = target[strcspn(target, "\n")] = 0;
+    match = !strcmp(uri, expected);
+  }
+  if (match) {
+    network_check_t *check = calloc(1, sizeof(*check));
+    if (check && m1132_parse_raw_uri(target, check->host, sizeof(check->host), &check->port)) {
+      check->reply = openat(dir, "answer", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+      if (check->reply >= 0) {
+        pthread_t thread;
+        if (!pthread_create(&thread, NULL, check_connection, check)) {
+          pthread_detach(thread);
+          check = NULL;
+        } else {
+          (void)write(check->reply, "F", 1);
+          close(check->reply);
+        }
+      }
+    }
+    free(check);
+  }
+  close(dir);
+}
+
+static bool m1132_raw_open(pappl_device_t *device, const char *device_uri, const char *name) {
+  char host[256];
+  int port, gai;
+  m1132_raw_device_t *raw = NULL;
+  (void)name;
+
+  if (!m1132_parse_raw_uri(device_uri, host, sizeof(host), &port)) {
+    papplDeviceError(device, "Invalid M1132 RAW URI '%s'.", device_uri ? device_uri : "(null)");
+    return false;
+  }
+
+  int fd = connect_tcp(host, port, &gai);
   if (fd < 0) {
-    papplDeviceError(device, "Unable to connect one-way RAW transport to %s:%d: %s", host, port, strerror(saved_errno));
+    if (gai) papplDeviceError(device, "Unable to resolve RAW host '%s': %s", host, gai_strerror(gai));
+    else papplDeviceError(device, "Unable to connect one-way RAW transport to %s:%d: %s", host, port, strerror(errno));
     return false;
   }
 
@@ -738,6 +821,7 @@ static bool driver_cb(pappl_system_t *system, const char *driver_name, const cha
     papplCopyString(d->media_ready[x].source, d->source[x], sizeof(d->media_ready[x].source));
   }
 
+  check_during_add(device_uri);
   d->darkness_supported = 50;
   d->darkness_default = 0;
   d->darkness_configured = 50;
@@ -754,6 +838,7 @@ int main(int argc, char *argv[]) {
     int port;
     return m1132_parse_raw_uri(argv[2], host, sizeof(host), &port) ? 0 : 64;
   }
+  serving = argc == 2 && !strcmp(argv[1], "server");
   signal(SIGPIPE, SIG_IGN);
   if (argc > 1 && (!strcmp(argv[1], "--smb-save") || !strcmp(argv[1], "--smb-remove")))
     return smb_profile_command(argc, argv);

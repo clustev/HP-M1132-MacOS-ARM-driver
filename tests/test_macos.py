@@ -95,6 +95,12 @@ def validate(mode):
     print('Validate-Job', mode, hex(code), flush=True)
     assert code == (0x040b if mode == 'invalid-mode' else 0), data[:300]
 
+def check_probe():
+    with listener.accept()[0] as check:
+        check.settimeout(4)
+        assert not check.recv(1), 'Service probe sent data'
+    print('Network preflight: driver connected before printing, zero bytes', flush=True)
+
 def session_roundtrip(args, name):
     # Exercise the actual Swift session controller taken from Setup.swift.
     with subprocess.Popen([str(controller), str(helper), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -104,6 +110,7 @@ def session_roundtrip(args, name):
             assert select.select([proc.stdout], [], [], 40)[0], 'Session startup timed out'
             assert proc.stdout.readline().strip() == 'READY', name
             assert subprocess.run(['launchctl', 'print', label], capture_output=True).returncode != 0
+            if args[0] != '--resume': check_probe()
             validate('auto')
             run('/usr/bin/lp','-d',queue,color_document())
             read_job(listener, name)
@@ -118,7 +125,8 @@ controller = Path(os.environ['RUNNER_TEMP']) / 'test-session'
 ui = Path('macos/Setup.swift').read_text()
 harness = Path(os.environ['RUNNER_TEMP']) / 'SessionTest.swift'
 logic = ui[ui.index('struct Reply {'):ui.index('@MainActor final class SetupModel')]
-logic = logic.replace('static let helper = bin + "hp-m1132-configure"', 'static let helper = CommandLine.arguments[1]')
+logic = logic.replace('static let bin = (Bundle.main.resourcePath ?? "") + "/Engine/bin/"',
+                      'static let bin = (CommandLine.arguments[1] as NSString).deletingLastPathComponent + "/"')
 harness.write_text('import Foundation\nimport Network\n' + logic + """
 @main struct SessionTest {
     @MainActor static func main() async {
@@ -161,7 +169,7 @@ with socket.socket() as listener:
         check.settimeout(4)
         assert not check.recv(1), 'Setup must send no print data'
     print('Network preflight: connection made with zero payload',flush=True)
-    page = engine.parent / 'TestPage.pdf'
+    page = engine.parent / 'TestPage.pwg'
     assert page.is_file()
     try:
         # Exercise the exact reported state (no queue, registration unavailable)
@@ -178,6 +186,7 @@ with socket.socket() as listener:
         finally:
             run('launchctl', 'enable', label)
         run(helper, target)
+        check_probe()
         plist = Path.home()/'Library/LaunchAgents/com.alessia.hp-m1132.agent.plist'
         assert plistlib.loads(plist.read_bytes())['ProgramArguments'] == [str(engine/'bin/hp-m1132-printer-app'), 'server']
         assert plistlib.loads(plist.read_bytes())['AssociatedBundleIdentifiers'] == ['com.alessia.hp-m1132.setup']
@@ -195,7 +204,30 @@ with socket.socket() as listener:
         read_job(listener, 'Default RGB PDF')
         time.sleep(2)
         run(helper, target)
+        check_probe()
         print('Reconfiguration OK',flush=True)
+        # Reproduce a failed first connection. PAPPL must finish its original
+        # job after recovery, without a second submission from the app.
+        with socket.socket() as delayed:
+            delayed.bind(('127.0.0.1', 0))
+            delayed.settimeout(18)
+            run(helper, '--offline', f'm1132raw://127.0.0.1:{delayed.getsockname()[1]}')
+            logfile = state / 'driver.log'
+            offset = logfile.stat().st_size
+            with subprocess.Popen([controller, helper, '--page', page], text=True, stdout=subprocess.PIPE) as proc:
+                for _ in range(100):
+                    if b'Unable to connect one-way' in logfile.read_bytes()[offset:]: break
+                    time.sleep(.1)
+                else: raise AssertionError('missing simulated connection error')
+                delayed.listen()
+                read_job(delayed, 'Test page')
+                output, _ = proc.communicate(timeout=20)
+                assert proc.returncode == 0 and output.strip().isdigit(), output
+                assert not select.select([delayed], [], [], 6)[0], 'duplicate job after reconnect'
+            recent = logfile.read_bytes()[offset:]
+            assert recent.count(b'Starting print job.') == 1, recent[-1800:]
+            assert recent.count(b'Completed, job-impressions-completed=1') == 1, recent[-1800:]
+            print('RAW loopback recovery: one job, one sheet after first connection failed', flush=True)
     finally:
         print('State directory:', [p.name for p in state.iterdir()] if state.is_dir() else 'missing')
         if (state/'agent.log').exists(): print((state/'agent.log').read_text(errors='replace')[-1600:])
