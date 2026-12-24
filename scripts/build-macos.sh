@@ -53,6 +53,7 @@ tar -xzf "$WORK/libcups.tgz" --strip-components=1 -C "$WORK/src/libcups"
 tar -xjf "$WORK/libusb.tbz2" --strip-components=1 -C "$WORK/src/libusb"
 tar -xzf "$WORK/openssl.tgz" --strip-components=1 -C "$WORK/src/openssl"
 tar -xzf "$WORK/pappl.tgz" --strip-components=1 -C "$WORK/src/pappl"
+python3 "$ROOT/scripts/patch-device.py" "$WORK/src/pappl/pappl/device.c"
 
 # USB direct deliberately keeps PJL USTATUS enabled, so we must consume its
 # bulk-IN replies without blocking the Printer Application for 10 seconds when
@@ -232,7 +233,7 @@ make -C "$ROOT" clean all CC=clang VERSION="$VERSION" \
   CFLAGS="-O2 -Wall -Wextra -Werror -Werror=incompatible-function-pointer-types"
 
 STAGE="$WORK/pkgroot/Library/PrinterApplications/HP-M1132"
-rm -rf "$WORK/pkgroot" "$OUT/HP M1132 Setup.app"
+rm -rf "$WORK/pkgroot" "$OUT/HP M1132 Driver.app"
 mkdir -p \
   "$STAGE/bin" \
   "$STAGE/Resources/bin" \
@@ -266,10 +267,9 @@ cp "$ROOT/THIRD_PARTY.md" "$ROOT/LICENSE" "$STAGE/Resources/licenses/"
 [[ -f "$WORK/src/openssl/LICENSE.txt" ]] && cp "$WORK/src/openssl/LICENSE.txt" "$STAGE/Resources/licenses/OpenSSL-LICENSE.txt" || true
 [[ -f "$WORK/src/libusb/COPYING" ]] && cp "$WORK/src/libusb/COPYING" "$STAGE/Resources/licenses/libusb-COPYING" || true
 
-tar -czf "$STAGE/Resources/src/hp-m1132-printer-app-source.tar.gz" \
-  --exclude=.build --exclude=dist --exclude=hp-m1132-printer-app \
-  --exclude=tests/test_options --exclude=tests/test_raw_uri --exclude=tests/test_write_all --exclude='*/__pycache__' \
-  -C "$ROOT" .
+(cd "$ROOT" && tar -czf "$STAGE/Resources/src/hp-m1132-printer-app-source.tar.gz" \
+  -C "$ROOT" Makefile VERSION LICENSE README.md THIRD_PARTY.md CHANGELOG.md \
+  "Build and Install.command" src scripts macos tests/*.c tests/*.sh tests/*.py tests/pappl14_stub)
 
 chmod 755 "$STAGE/bin/hp-m1132-printer-app" "$STAGE/bin/hp-m1132-configure" "$STAGE/Resources/bin/foo2zjs-network" "$STAGE/Resources/bin/foo2zjs-usb"
 python3 "$ROOT/scripts/bundle-dylibs.py" "$STAGE/bin/hp-m1132-printer-app" "$STAGE/lib"
@@ -334,24 +334,34 @@ if ! strings "$SMOKE_ZJS_USB" | grep -q '@PJL USTATUS DEVICE = ON'; then
   exit 1
 fi
 
-osacompile -o "$WORK/pkgroot/Applications/HP M1132 Setup.app" "$ROOT/macos/Setup.applescript"
-codesign --force --deep --sign - "$WORK/pkgroot/Applications/HP M1132 Setup.app"
-codesign --verify --deep --strict "$WORK/pkgroot/Applications/HP M1132 Setup.app"
-ditto "$WORK/pkgroot/Applications/HP M1132 Setup.app" "$OUT/HP M1132 Setup.app"
+osacompile -o "$STAGE/Resources/WindowsPassword.scpt" "$ROOT/macos/WindowsPassword.applescript"
+osacompile -o "$WORK/pkgroot/Applications/HP M1132 Driver.app" "$ROOT/macos/Setup.applescript"
+ICONSET="$WORK/Printer.iconset"
+mkdir -p "$ICONSET"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" "$ROOT/macos/Printer.png" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+  sips -z "$((size*2))" "$((size*2))" "$ROOT/macos/Printer.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+done
+APP="$WORK/pkgroot/Applications/HP M1132 Driver.app"
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Printer.icns"
+plutil -replace CFBundleIconFile -string Printer.icns "$APP/Contents/Info.plist"
+codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict "$WORK/pkgroot/Applications/HP M1132 Driver.app"
+ditto "$WORK/pkgroot/Applications/HP M1132 Driver.app" "$OUT/HP M1132 Driver.app"
 
 find "$WORK/pkgroot" -name '._*' -type f -delete
 pkgbuild --root "$WORK/pkgroot" --scripts "$ROOT/macos/pkg-scripts" \
   --identifier com.alessia.hp-m1132-printer-app \
   --version "$PKG_VERSION" \
   --min-os-version 13.0 \
-  "$OUT/HP-M1132-Printer-Application-${VERSION}.pkg"
+  "$OUT/HP-M1132-Driver-${VERSION}.pkg"
 
 cp "$ROOT/macos/Uninstall.command" "$OUT/Uninstall HP M1132.command"
 cp "$ROOT/macos/Diagnostics.command" "$OUT/Diagnostics HP M1132.command"
 chmod +x "$OUT/Uninstall HP M1132.command" "$OUT/Diagnostics HP M1132.command"
 
 printf '\nBuilt successfully:\n'
-ls -lh "$OUT/HP-M1132-Printer-Application-${VERSION}.pkg" \
-  "$OUT/HP M1132 Setup.app" \
+ls -lh "$OUT/HP-M1132-Driver-${VERSION}.pkg" \
+  "$OUT/HP M1132 Driver.app" \
   "$OUT/Uninstall HP M1132.command" \
   "$OUT/Diagnostics HP M1132.command"

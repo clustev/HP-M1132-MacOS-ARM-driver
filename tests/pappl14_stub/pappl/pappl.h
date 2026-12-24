@@ -172,6 +172,7 @@ extern pappl_preason_t papplDeviceGetStatus(pappl_device_t *);
 extern void papplDeviceAddScheme2(const char *, pappl_devtype_t, void *, pappl_devopen_cb_t, pappl_devclose_cb_t, void *, pappl_devwrite_cb_t, void *, void *, void *);
 
 extern const char *papplJobGetFilename(pappl_job_t *);
+extern int papplJobGetID(pappl_job_t *);
 extern bool papplJobIsCanceled(pappl_job_t *);
 extern void papplJobSetImpressions(pappl_job_t *, int);
 extern void papplJobSetImpressionsCompleted(pappl_job_t *, int);

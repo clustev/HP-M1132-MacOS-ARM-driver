@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0-alpha6
+
+- Rebuilt from alpha5 main. Added Windows SMB with optional credentials in the System keychain, guest mode, timeout, cancellation and profile cleanup.
+- Renamed the installer and Setup app to HP M1132 Driver and restored the printer icon.
+- Propagate final device write failures in our private PAPPL build. Reject empty files, malformed RAW addresses and repeated writes to failed encoders.
+- Keep rollback state through CUPS verification, preserve existing front-end settings, check pause/disable, serialize setup and retain migration originals.
+- Validate shell scripts individually, restrict the embedded source archive, improve state diagnostics and verify Mach-O dependency rewrites.
+
 ## 0.5.0-alpha5
 
 - Fixed PAPPL `media_ready` initialization for every advertised media source.

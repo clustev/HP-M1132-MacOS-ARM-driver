@@ -10,14 +10,31 @@ LABEL="com.alessia.hp-m1132-printer-app"
 PRINTER="HP_M1132"
 MAC_QUEUE="HP_M1132_Native"
 CUPS_GATED=0
+CUPS_NEW=0
+MAC_URI="ipp://localhost:8132/ipp/print/$PRINTER"
 TRANSACTION_OPEN=0
 BACKUP=""
+SMB_ID=""
+PROFILES="$STATE_BASE/lib/smb-profiles"
+LOCK="$STATE_BASE/lib/configuring"
+LOCKED=0
+STOPPED=0
+FIRST_ADD=0
+COMMITTED=0
+umask 077
 
 PHYSICAL_URI="${1:-}"
 LOCATION="${2:-HP M1132}"
 
 case "$PHYSICAL_URI" in
   usb://*|m1132raw://*) ;;
+  windows-smb)
+    [[ $# == 5 && -n "$3" && -n "$4" ]] || exit 64
+    [[ -x /usr/libexec/cups/backend/smb ]] || {
+      echo "В macOS отсутствует модуль печати CUPS SMB." >&2
+      exit 69
+    }
+    ;;
   *) echo "Unsupported physical URI: $PHYSICAL_URI" >&2; exit 64 ;;
 esac
 
@@ -48,14 +65,16 @@ start_service() {
 
 restart_service() {
   /bin/launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
-  /bin/launchctl bootstrap system "$PLIST"
-  /bin/launchctl enable "system/$LABEL"
-  /bin/launchctl kickstart "system/$LABEL" >/dev/null
+  /bin/launchctl bootstrap system "$PLIST" || return 1
+  /bin/launchctl enable "system/$LABEL" || return 1
+  /bin/launchctl kickstart "system/$LABEL" >/dev/null || return 1
   wait_service
 }
 
 queue_exists() {
-  "$BIN" printers | /usr/bin/grep -Fxq "$PRINTER"
+  local printers
+  printers="$("$BIN" printers)" || return 2
+  /usr/bin/grep -Fxq "$PRINTER" <<< "$printers"
 }
 
 assert_idle() {
@@ -83,30 +102,79 @@ release_cups_gate() {
   CUPS_GATED=0
 }
 
+drop_profile() {
+  local id="$1"
+  if "$BIN" --smb-remove "$id"; then
+    /bin/rm -f "$PROFILES/$id"
+  else
+    echo "Не удалось удалить старый профиль SMB из Связки ключей." >&2
+    return 1
+  fi
+}
+
+prepare_profile() {
+  local server="$1" share="$2" login="$3" console_uid
+  /bin/mkdir -p "$PROFILES"
+  SMB_ID="$(/usr/bin/uuidgen)"
+  [[ "$SMB_ID" =~ ^[A-Fa-f0-9-]{36}$ ]] || exit 65
+  # The marker contains no credentials. Keep older profiles intact until commit.
+  (set -C; : > "$PROFILES/$SMB_ID")
+  if [[ -n "$login" ]]; then
+    console_uid="$(/usr/bin/stat -f '%u' /dev/console)"
+    [[ "$console_uid" =~ ^[0-9]+$ && "$console_uid" != 0 ]] || exit 69
+    # Prompt in the user's GUI session. Only the keychain writer reads stdout.
+    /bin/launchctl asuser "$console_uid" /usr/bin/sudo -n -H -u "#$console_uid" \
+      /usr/bin/osascript "$BASE/Resources/WindowsPassword.scpt" "$server/$share" "$login" | \
+      "$BIN" --smb-save "$SMB_ID" "$server" "$share" "$login"
+  else
+    "$BIN" --smb-save "$SMB_ID" "$server" "$share" "" </dev/null
+  fi
+  PHYSICAL_URI="m1132smb://localhost/$SMB_ID"
+}
+
 cleanup() {
-  local rc=$?
-  trap - EXIT
+  local rc=$? keep_profile=0
+  trap - EXIT INT TERM HUP
   set +e
-  if [[ "$TRANSACTION_OPEN" == 1 && -n "$BACKUP" && -f "$BACKUP" && ! -L "$BACKUP" ]]; then
+  if [[ "$TRANSACTION_OPEN" == 1 ]]; then
     if restore_snapshot "$BACKUP"; then
       /bin/rm -f "$BACKUP"
     else
+      keep_profile=1
       echo "ERROR: automatic rollback failed; preserving snapshot: $BACKUP" >&2
     fi
+  elif [[ "$STOPPED" == 1 ]]; then
+    restart_service || echo "PAPPL restart failed." >&2
+  elif [[ "$FIRST_ADD" == 1 && "$COMMITTED" == 0 ]]; then
+    "$BIN" delete -d "$PRINTER" >/dev/null 2>&1 || keep_profile=1
+  fi
+  if [[ "$COMMITTED" == 0 && "$keep_profile" == 0 && -n "$SMB_ID" ]]; then
+    drop_profile "$SMB_ID"
+  fi
+  if [[ "$CUPS_NEW" == 1 && "$COMMITTED" == 0 ]]; then
+    /usr/sbin/lpadmin -x "$MAC_QUEUE" || echo "Check macOS queue cleanup." >&2
   fi
   release_cups_gate
+  if [[ "$LOCKED" == 1 ]]; then
+    /bin/rm -f "$STATE.stage.$$" "$STATE.restore.$$" "$LOCK/pid"
+    /bin/rmdir "$LOCK"
+  fi
   exit "$rc"
 }
 trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
 
 restore_snapshot() {
   local backup="$1"
   echo "New physical queue failed. Restoring previous PAPPL state..." >&2
   /bin/launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
-  /bin/cp -p "$backup" "$STATE"
-  /usr/sbin/chown root:wheel "$STATE"
-  /bin/chmod 600 "$STATE"
-  restart_service
+  [[ -f "$backup" && ! -L "$backup" ]] || return 1
+  /bin/cp -p "$backup" "$STATE.restore.$$" || return 1
+  /usr/sbin/chown root:wheel "$STATE.restore.$$" || return 1
+  /bin/chmod 600 "$STATE.restore.$$" || return 1
+  /bin/mv -f "$STATE.restore.$$" "$STATE" || return 1
+  /usr/bin/cmp -s "$backup" "$STATE" || return 1
+  restart_service || return 1
   queue_exists || { echo "Rollback state loaded, but $PRINTER is missing." >&2; return 1; }
 }
 
@@ -125,14 +193,9 @@ recover_interrupted_transaction() {
 
   [[ -n "$newest" ]] || return 0
 
-  if queue_exists; then
-    # A previous transaction reached the new queue before interruption.
-    /bin/rm -f "$STATE".rollback.*
-  else
-    echo "Recovering an interrupted HP M1132 reconfiguration..." >&2
-    restore_snapshot "$newest"
-    /bin/rm -f "$STATE".rollback.*
-  fi
+  echo "Recovering an interrupted HP M1132 reconfiguration..." >&2
+  restore_snapshot "$newest"
+  /bin/rm -f "$STATE".rollback.*
 }
 
 add_physical_queue() {
@@ -146,33 +209,57 @@ add_physical_queue() {
 [[ -x "$BIN" ]] || { echo "Printer Application binary is not installed." >&2; exit 66; }
 [[ -f "$PLIST" ]] || { echo "LaunchDaemon plist is missing." >&2; exit 66; }
 
+if [[ "$PHYSICAL_URI" == m1132raw://* ]]; then
+  "$BIN" --check-raw "$PHYSICAL_URI"
+fi
+if ! /bin/mkdir "$LOCK" 2>/dev/null; then
+  echo "Настройка уже запущена. Если она аварийно завершилась, проверь $LOCK/pid." >&2
+  exit 75
+fi
+LOCKED=1
+echo "$$" > "$LOCK/pid"
 start_service
 recover_interrupted_transaction
+if [[ "$PHYSICAL_URI" == windows-smb ]]; then
+  prepare_profile "$3" "$4" "$5"
+fi
 
-if queue_exists; then
-  # Stop the normal macOS/CUPS ingress while changing the physical PAPPL
-  # queue. The local PAPPL endpoint is still protected by repeated job checks.
-  if /usr/bin/lpstat -p "$MAC_QUEUE" >/dev/null 2>&1 && [[ -x /usr/sbin/cupsdisable ]]; then
-    /usr/sbin/cupsdisable "$MAC_QUEUE" >/dev/null 2>&1 || true
+# Existing front-end queues have a fixed URI. Preserve their options and
+# original enabled state. Refuse to overwrite an unrelated printer.
+HAVE_MAC=0
+if queue_info="$(LC_ALL=C /usr/bin/lpstat -p "$MAC_QUEUE" 2>/dev/null)"; then
+  HAVE_MAC=1
+  device_info="$(LC_ALL=C /usr/bin/lpstat -v "$MAC_QUEUE")"
+  [[ "$device_info" == *": $MAC_URI" ]] || {
+    echo "$MAC_QUEUE already exists with a different URI." >&2
+    exit 73
+  }
+  if [[ "$queue_info" != *"disabled"* ]]; then
+    /usr/sbin/cupsdisable "$MAC_QUEUE"
     CUPS_GATED=1
   fi
+else
+  LC_ALL=C /usr/bin/lpstat -r | /usr/bin/grep -Fq 'scheduler is running' || exit 69
+fi
 
+if queue_exists; then
   assert_idle || exit 75
 
   # Quiesce PAPPL before taking the rollback copy. This flushes any pending
   # state update and gives us a coherent snapshot rather than racing its writer.
-  /bin/launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
+  /bin/launchctl bootout "system/$LABEL" >/dev/null
+  STOPPED=1
   if [[ ! -f "$STATE" || -L "$STATE" ]]; then
     # Bring the old configuration back before returning an error.
-    restart_service || true
     echo "Persistent PAPPL state is unavailable; refusing destructive reconfiguration." >&2
     exit 74
   fi
 
   BACKUP="$STATE.rollback.$$"
-  /bin/cp -p "$STATE" "$BACKUP"
-  /usr/sbin/chown root:wheel "$BACKUP"
-  /bin/chmod 600 "$BACKUP"
+  /bin/cp -p "$STATE" "$STATE.stage.$$"
+  /usr/sbin/chown root:wheel "$STATE.stage.$$"
+  /bin/chmod 600 "$STATE.stage.$$"
+  /bin/mv -f "$STATE.stage.$$" "$BACKUP"
   TRANSACTION_OPEN=1
 
   # Restart from the snapshot, then perform the minimal delete/create window.
@@ -182,7 +269,7 @@ if queue_exists; then
 
   # Pause before the second job check. A job that raced the first check will
   # now remain visible as non-terminal instead of starting under our feet.
-  "$BIN" pause -d "$PRINTER" >/dev/null 2>&1 || true
+  "$BIN" pause -d "$PRINTER" >/dev/null || exit 75
   if ! assert_idle; then
     exit 75
   fi
@@ -197,28 +284,37 @@ if queue_exists; then
     exit 76
   fi
 else
+  [[ $? == 1 ]] || exit 70
   add_physical_queue
+  FIRST_ADD=1
 fi
 
 # Do not discard the rollback snapshot until the replacement physical queue is
 # visible through PAPPL. A nominally successful add must not make rollback
 # impossible if the server failed to commit or expose the queue.
 queue_exists || { echo "$PRINTER was not created." >&2; exit 77; }
-if [[ "$TRANSACTION_OPEN" == 1 ]]; then
-  TRANSACTION_OPEN=0
-  /bin/rm -f "$BACKUP"
-  BACKUP=""
+if [[ "$HAVE_MAC" == 0 ]]; then
+  /usr/sbin/lpadmin -p "$MAC_QUEUE" -D "HP LaserJet M1132 Native" \
+    -L "$LOCATION" -v "$MAC_URI" -m everywhere
+  CUPS_NEW=1
+  /usr/sbin/cupsaccept "$MAC_QUEUE"
+  /usr/sbin/cupsenable "$MAC_QUEUE"
 fi
-
-# The macOS-facing queue is stable across USB/RAW changes. Re-running lpadmin
-# updates metadata and repairs it if the user removed or modified it manually.
-/usr/sbin/lpadmin -p "$MAC_QUEUE" \
-  -D "HP LaserJet M1132 Native" \
-  -L "$LOCATION" \
-  -E \
-  -v "ipp://localhost:8132/ipp/print/$PRINTER" \
-  -m everywhere
 /usr/bin/lpstat -p "$MAC_QUEUE" >/dev/null
+device_info="$(LC_ALL=C /usr/bin/lpstat -v "$MAC_QUEUE")"
+[[ "$device_info" == *": $MAC_URI" ]] || exit 73
+if [[ "$CUPS_GATED" == 1 ]]; then
+  /usr/sbin/cupsenable "$MAC_QUEUE"
+  CUPS_GATED=0
+fi
+if [[ "$TRANSACTION_OPEN" == 1 ]]; then
+  /bin/rm -f "$BACKUP"
+fi
+TRANSACTION_OPEN=0 COMMITTED=1 STOPPED=0
 release_cups_gate
-
+for marker in "$PROFILES"/*; do
+  [[ -f "$marker" && ! -L "$marker" ]] || continue
+  old_id="${marker##*/}"
+  if [[ "$old_id" != "$SMB_ID" ]]; then drop_profile "$old_id" || true; fi
+done
 exit 0

@@ -27,21 +27,18 @@ if [ ! -e "$STATE" ]; then
     "/tmp/hp-m1132-printer-app0.state"
   do
     if [ -f "$old" ] && [ ! -L "$old" ] && [ "$(stat -f '%Su' "$old" 2>/dev/null || true)" = "root" ]; then
-      cp "$old" "$STATE"
-      chmod 600 "$STATE"
+      umask 077
+      cp "$old" "$STATE.migrate.$$"
+      chmod 600 "$STATE.migrate.$$"
+      mv "$STATE.migrate.$$" "$STATE"
       break
     fi
   done
 fi
 [ ! -e "$STATE" ] || chmod 600 "$STATE"
 
-# Old global config/state files can otherwise confuse diagnostics or a manual
-# invocation that does not carry our launchd environment.
-rm -f "/Library/Application Support/hp-m1132-printer-app.conf"
-rm -f "/Library/Application Support/hp-m1132-printer-app.state"
-rm -f "/var/root/Library/Application Support/hp-m1132-printer-app.state"
-rm -f "$BASE/hp-m1132-printer-app.state"
-rm -f "/tmp/hp-m1132-printer-app0.state"
+# Retain original state files for manual recovery until removal. A successful
+# launch alone does not prove that the correct printer was migrated.
 
 chown -R root:wheel "/Library/PrinterApplications/HP-M1132" "$BASE"
 chmod -R go-w "/Library/PrinterApplications/HP-M1132"

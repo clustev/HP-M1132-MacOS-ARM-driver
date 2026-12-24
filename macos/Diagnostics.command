@@ -7,7 +7,7 @@ STATE="$STATE_BASE/lib/hp-m1132-printer-app.state"
 CONF="$STATE_BASE/hp-m1132-printer-app.conf"
 LABEL="com.alessia.hp-m1132-printer-app"
 
-echo "=== HP M1132 Printer Application diagnostics ==="
+echo "=== HP M1132 Driver diagnostics ==="
 date
 echo
 
@@ -33,7 +33,10 @@ echo
 
 echo "-- PAPPL config/state --"
 cat "$CONF" 2>&1 || true
-if [[ -f "$STATE" ]]; then
+if [[ ! -x "$STATE_BASE/lib" ]]; then
+  echo "Root access required to read the PAPPL state. Checking via sudo."
+  sudo /usr/bin/stat -f '%Su:%Sg %Lp %z bytes %N' "$STATE" || echo "State check failed."
+elif [[ -f "$STATE" ]]; then
   stat -f '%Su:%Sg %Lp %z bytes %N' "$STATE" 2>&1 || ls -l "$STATE"
 else
   echo "WARNING: persistent root PAPPL state is missing."
@@ -80,6 +83,12 @@ if [[ -x "$BIN" ]]; then
 fi
 echo
 
+echo "-- Windows SMB --"
+if [[ -x /usr/libexec/cups/backend/smb ]]; then
+  echo "macOS SMB backend available"
+else
+  echo "SMB backend unavailable. USB and RAW are unaffected."
+fi
 echo "-- encoder separation --"
 if [[ -x "$BASE/Resources/bin/foo2zjs-network" ]]; then
   if strings "$BASE/Resources/bin/foo2zjs-network" | grep -Eq '@PJL (INFO STATUS|USTATUS )'; then

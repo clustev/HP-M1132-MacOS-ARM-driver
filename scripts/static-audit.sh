@@ -15,8 +15,10 @@ make -C "$ROOT" clean test
 "$ROOT/scripts/deep-audit.sh"
 
 printf '%s\n' '==> Shell/plist syntax'
-bash -n "$BUILD" "$ROOT/scripts/static-audit.sh" "$ROOT/scripts/deep-audit.sh" \
-  "$ROOT/Build and Install.command" "$ROOT/macos/Uninstall.command" "$DIAG" "$CONFIGURE"
+for file in "$BUILD" "$ROOT/scripts/static-audit.sh" "$ROOT/scripts/deep-audit.sh" \
+  "$ROOT/Build and Install.command" "$ROOT/macos/Uninstall.command" "$DIAG" "$CONFIGURE" "$ROOT/tests/test_setup_source.sh"; do
+  bash -n "$file"
+done
 /bin/sh -n "$POST"
 python3 - "$PLIST" <<'PY'
 import plistlib,sys

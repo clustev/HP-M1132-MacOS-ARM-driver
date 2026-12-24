@@ -16,6 +16,10 @@ int main(void) {
   assert(!m1132_parse_raw_uri("m1132raw://fd00::1",h,sizeof(h),&p));
   assert(!m1132_parse_raw_uri("m1132raw://[fd00::1]/path",h,sizeof(h),&p));
   assert(!m1132_parse_raw_uri("m1132raw://[fd00::1",h,sizeof(h),&p));
+  assert(!m1132_parse_raw_uri("m1132raw://[not-ip]:9100",h,sizeof(h),&p));
+  assert(!m1132_parse_raw_uri("m1132raw://[bad/path]:9100",h,sizeof(h),&p));
+  assert(!m1132_parse_raw_uri("m1132raw://[::::]",h,sizeof(h),&p));
+  assert(!m1132_parse_raw_uri("m1132raw://router]",h,sizeof(h),&p));
   puts("raw uri: ok");
   return 0;
 }

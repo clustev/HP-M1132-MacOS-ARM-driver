@@ -17,9 +17,10 @@
 #include "m1132_options.h"
 #include "raw_uri.h"
 #include "write_all.h"
+#include "smb.h"
 
 #ifndef VERSION
-#  define VERSION "0.5.0-alpha5"
+#  define VERSION "0.6.0-alpha6"
 #endif
 #if CUPS_VERSION_MAJOR < 3
 #  define cups_page_header_t cups_page_header2_t
@@ -279,17 +280,77 @@ static bool device_write_all(pappl_device_t *device, const unsigned char *buf, s
   return m1132_write_all(device, pappl_write_adapter, buf, len);
 }
 
+// A Windows share accepts a complete document, not individual device writes.
+// Only an opaque configuration id is persisted in PAPPL.
+static bool smb_open(pappl_device_t *device, const char *uri, const char *name) {
+  (void)name;
+  if (strncmp(uri, SMB_PREFIX, sizeof(SMB_PREFIX)-1)) return false;
+  const char *id = uri + sizeof(SMB_PREFIX)-1;
+  if (!smb_valid_id(id)) return false;
+  char *copy = strdup(id);
+  if (!copy) return false;
+  papplDeviceSetData(device, copy);
+  return true;
+}
+
+static void smb_close(pappl_device_t *device) {
+  free(papplDeviceGetData(device));
+  papplDeviceSetData(device, NULL);
+}
+
+static ssize_t smb_no_stream(pappl_device_t *device, const void *buf, size_t bytes) {
+  (void)device; (void)buf; (void)bytes;
+  errno = ENOTSUP;
+  return -1;
+}
+
+static bool smb_canceled(void *job) {
+  return papplJobIsCanceled(job);
+}
+
+static bool is_smb_job(pappl_job_t *job) {
+  pappl_printer_t *printer = papplJobGetPrinter(job);
+  const char *uri = printer ? papplPrinterGetDeviceURI(printer) : NULL;
+  return uri && !strncmp(uri, "m1132smb:", 9);
+}
+
+static bool submit_smb(pappl_job_t *job, pappl_device_t *device, const char *path) {
+  smb_result_t result = smb_print(papplDeviceGetData(device), path, papplJobGetID(job),
+                                  smb_canceled, job);
+  if (result == SMB_OK) return true;
+  if (result == SMB_CANCEL) {
+    papplLogJob(job, PAPPL_LOGLEVEL_INFO, "SMB job canceled. Check the Windows queue.");
+    return false;
+  }
+  const char *message = result == SMB_AUTH ? "Check Windows username and password in Setup." :
+                        result == SMB_PROFILE_ERROR ? "Cannot load SMB profile. Run Setup again." :
+                        result == SMB_TIMEOUT ? "SMB timed out. Check Windows queue before retrying." :
+                        "Check Windows printer share, connectivity and print permissions.";
+  papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "SMB: %s", message);
+  return false;
+}
+
 static bool raw_print(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_t *device) {
   int fd;
   ssize_t n;
   unsigned char buf[65536];
   (void)options;
+  if (is_smb_job(job)) {
+    papplJobSetImpressions(job, 1);
+    if (!submit_smb(job, device, papplJobGetFilename(job))) return false;
+    papplJobSetImpressionsCompleted(job, 1);
+    return true;
+  }
   if ((fd = open(papplJobGetFilename(job), O_RDONLY)) < 0) {
     papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unable to open raw job file: %s", strerror(errno));
     return false;
   }
+  struct stat info;
+  if (fstat(fd, &info) || info.st_size <= 0) { close(fd); return false; }
   papplJobSetImpressions(job, 1);
+  off_t sent = 0;
   while ((n = read(fd, buf, sizeof(buf))) > 0) {
+    sent += n;
     if (papplJobIsCanceled(job)) {
       close(fd);
       papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Raw job canceled before delivery completed.");
@@ -298,6 +359,7 @@ static bool raw_print(pappl_job_t *job, pappl_pr_options_t *options, pappl_devic
     if (!device_write_all(device, buf, (size_t)n)) { close(fd); return false; }
   }
   if (close(fd) < 0 && n == 0) n = -1;
+  if (n == 0 && sent != info.st_size) { errno = EIO; n = -1; }
   if (n < 0) {
     papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unable to read raw job file: %s", strerror(errno));
     return false;
@@ -322,7 +384,8 @@ static bool rstartjob(pappl_job_t *job, pappl_pr_options_t *options, pappl_devic
   device_uri = printer ? papplPrinterGetDeviceURI(printer) : NULL;
   st->usb_transport = device_uri && !strncmp(device_uri, "usb://", 6);
   papplLogJob(job, PAPPL_LOGLEVEL_INFO, "M1132 transport mode: %s",
-              st->usb_transport ? "USB direct (bidirectional status enabled)" : "RAW print server (write-only)");
+              st->usb_transport ? "USB direct (bidirectional status enabled)" :
+              is_smb_job(job) ? "Windows SMB" : "RAW print server (write-only)");
   papplJobSetData(job, st);
   return true;
 }
@@ -471,7 +534,7 @@ static bool rwriteline(pappl_job_t *job, pappl_pr_options_t *options, pappl_devi
   m1132_job_t *st = (m1132_job_t *)papplJobGetData(job);
   unsigned rem;
   (void)options; (void)device; (void)y;
-  if (!st || st->encoder_fd < 0) return false;
+  if (!st || !st->encoder_ok || st->encoder_fd < 0) return false;
   rem = st->width & 7u;
   if (!rem) {
     if (!encoder_write_all(job, st, pixels, st->row_bytes)) { st->encoder_ok = false; return false; }
@@ -501,7 +564,11 @@ static bool send_zjs(pappl_job_t *job, pappl_device_t *device, m1132_job_t *st) 
   ssize_t n;
   int fd = open(st->zjs_path, O_RDONLY);
   if (fd < 0) return false;
+  struct stat info;
+  if (fstat(fd, &info) || info.st_size <= 0) { close(fd); return false; }
+  off_t sent = 0;
   while ((n = read(fd, buf, sizeof(buf))) > 0) {
+    sent += n;
     if (papplJobIsCanceled(job)) {
       close(fd);
       errno = ECANCELED;
@@ -511,6 +578,7 @@ static bool send_zjs(pappl_job_t *job, pappl_device_t *device, m1132_job_t *st) 
     if (!device_write_all(device, buf, (size_t)n)) { close(fd); return false; }
   }
   if (close(fd) < 0 && n == 0) n = -1;
+  if (n == 0 && sent != info.st_size) { errno = EIO; n = -1; }
   if (n < 0) return false;
   papplDeviceFlush(device);
   return true;
@@ -564,7 +632,8 @@ static bool rendjob(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_
   }
 
   if (canceled || !st->encoder_started || !st->encoder_ok || st->pages == 0) ok = false;
-  if (ok) ok = send_zjs(job, device, st);
+  bool smb = is_smb_job(job);
+  if (ok) ok = smb ? submit_smb(job, device, st->zjs_path) : send_zjs(job, device, st);
   if (ok && st->usb_transport) drain_usb_backchannel(job, device);
 
   {
@@ -574,10 +643,10 @@ static bool rendjob(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_
     papplJobSetData(job, NULL);
     if (canceled)
       papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Canceled ZjStream job discarded; no further %s delivery attempted.",
-                  was_usb ? "USB" : "RAW");
+                  was_usb ? "USB" : smb ? "SMB" : "RAW");
     else if (!ok)
       papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "ZjStream job failed before or during %s delivery.",
-                  was_usb ? "USB" : "RAW");
+                  was_usb ? "USB" : smb ? "SMB" : "RAW");
   }
   return ok;
 }
@@ -675,12 +744,21 @@ static bool driver_cb(pappl_system_t *system, const char *driver_name, const cha
 }
 
 int main(int argc, char *argv[]) {
+  if (argc == 3 && !strcmp(argv[1], "--check-raw")) {
+    char host[256];
+    int port;
+    return m1132_parse_raw_uri(argv[2], host, sizeof(host), &port) ? 0 : 64;
+  }
   signal(SIGPIPE, SIG_IGN);
+  if (argc > 1 && (!strcmp(argv[1], "--smb-save") || !strcmp(argv[1], "--smb-remove")))
+    return smb_profile_command(argc, argv);
   resolve_helpers(argv[0]);
+  papplDeviceAddScheme2("m1132smb", PAPPL_DEVTYPE_CUSTOM_NETWORK,
+    NULL, smb_open, smb_close, NULL, smb_no_stream, NULL, NULL, NULL);
   papplDeviceAddScheme2("m1132raw", PAPPL_DEVTYPE_CUSTOM_NETWORK,
     NULL, m1132_raw_open, m1132_raw_close, NULL, m1132_raw_write, NULL, NULL, NULL);
   return papplMainloop(argc, argv, VERSION,
-    "HP M1132 Printer Application. PAPPL frontend, native raster to ZjStream backend.",
+    "HP M1132 Driver. PAPPL frontend, native raster to ZjStream backend.",
     (int)(sizeof(drivers) / sizeof(drivers[0])), drivers, NULL, driver_cb,
     NULL, NULL, NULL, NULL, NULL);
 }

@@ -6,3 +6,5 @@ tests/test_write_all
 .DS_Store
 hp-m1132-printer-app
 hp_m1132_printer_app.plist
+tests/test_smb
+tests/fake_backend

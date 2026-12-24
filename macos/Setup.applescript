@@ -3,12 +3,15 @@ on run
   try
     do shell script "test -x " & quoted form of installedBin
   on error
-    display dialog "Сначала установи HP-M1132-Printer-Application.pkg." buttons {"OK"} default button 1 with icon stop
+    display dialog "Сначала установи HP-M1132-Driver.pkg." buttons {"OK"} default button 1 with icon stop
     return
   end try
 
-  set modeDialog to display dialog "Как подключён HP LaserJet M1132?" buttons {"Отмена", "RAW 9100", "USB напрямую"} default button "USB напрямую" cancel button "Отмена" with title "HP M1132 Printer Application"
-  set modeChoice to button returned of modeDialog
+  set selectedModes to choose from list {"USB напрямую", "RAW 9100", "Windows (SMB)"} with prompt "Как подключён HP LaserJet M1132?" with title "HP M1132 Driver" default items {"USB напрямую"} OK button name "Дальше" cancel button name "Отмена"
+  if selectedModes is false then return
+  set modeChoice to item 1 of selectedModes
+  set smbArguments to ""
+  set connectionText to ""
 
   set envPrefix to "export PATH='/Library/PrinterApplications/HP-M1132/bin:/usr/bin:/bin:/usr/sbin:/sbin'; " & ¬
     "export CUPS_DATADIR='/Library/PrinterApplications/HP-M1132/Resources/cups'; " & ¬
@@ -43,6 +46,27 @@ on run
 
     set locationText to "USB Direct"
     set modeInfo to "USB напрямую. Включены штатные USB GET_PORT_STATUS и исходные PJL INFO STATUS / USTATUS запросы foo2zjs."
+  else if modeChoice is "Windows (SMB)" then
+    set serverDialog to display dialog "Имя или IP компьютера Windows, к которому подключён принтер." default answer "" buttons {"Отмена", "Дальше"} default button "Дальше" cancel button "Отмена" with title "Windows • Сервер"
+    set winServer to text returned of serverDialog
+    if winServer is "" then return
+    set shareDialog to display dialog "Имя общего ресурса из свойств принтера Windows → Доступ. Например, для \\\\PC01\\HP1132 укажи HP1132." default answer "" buttons {"Отмена", "Дальше"} default button "Дальше" cancel button "Отмена" with title "Windows • Принтер"
+    set winShare to text returned of shareDialog
+    if winShare is "" then return
+    set loginDialog to display dialog "Имя пользователя Windows, например PC01\\ivan, DOMAIN\\ivan или ivan@example.org. Для печати без учётных данных выбери «Без входа»." & return & return & "Пароль будет запрошен отдельно после подтверждения прав администратора Mac. Профиль хранится в системной Связке ключей и используется для всех заданий этой очереди." default answer "" buttons {"Отмена", "Без входа", "Войти"} default button "Войти" cancel button "Отмена" with title "Windows • Учётная запись"
+    set winLogin to ""
+    if button returned of loginDialog is "Войти" then
+      set winLogin to text returned of loginDialog
+      if winLogin is "" then
+        display dialog "Введи логин или выбери «Без входа»." buttons {"OK"} default button 1 with icon stop
+        return
+      end if
+    end if
+    set physicalURI to "windows-smb"
+    set locationText to "Windows SMB"
+    set smbArguments to " " & quoted form of winServer & " " & quoted form of winShare & " " & quoted form of winLogin
+    set connectionText to "\\\\" & winServer & "\\" & winShare
+    set modeInfo to "Вход и права проверяются при печати. Отправь пробную страницу и проверь очередь на Windows."
   else
     set rawDialog to display dialog "IP-адрес или имя RAW print server. IPv6 указывай в квадратных скобках. Порт 9100 добавится автоматически." default answer "192.168.1.1" buttons {"Отмена", "Настроить"} default button "Настроить" cancel button "Отмена" with title "HP M1132 RAW 9100"
     set rawHost to text returned of rawDialog
@@ -73,6 +97,12 @@ on run
     end if
 
     try
+      do shell script quoted form of installedBin & " --check-raw " & quoted form of ("m1132raw://" & rawHost & ":9100")
+    on error
+      display dialog "Проверь IP-адрес или имя сервера печати." buttons {"OK"} default button 1 with icon stop
+      return
+    end try
+    try
       do shell script "/usr/bin/nc -z -G 2 " & quoted form of probeHost & " 9100"
     on error
       set warningDialog to display dialog "TCP/9100 сейчас не отвечает. Настроить всё равно?" buttons {"Отмена", "Всё равно"} default button "Отмена" cancel button "Отмена" with icon caution
@@ -87,11 +117,12 @@ on run
   end if
 
   set helper to "/Library/PrinterApplications/HP-M1132/bin/hp-m1132-configure"
-  set cmd to quoted form of helper & " " & quoted form of physicalURI & " " & quoted form of locationText
+  set cmd to quoted form of helper & " " & quoted form of physicalURI & " " & quoted form of locationText & smbArguments
+  if connectionText is "" then set connectionText to physicalURI
 
   try
     do shell script cmd with administrator privileges
-    set doneDialog to display dialog "Готово. В macOS появился HP LaserJet M1132 Native." & return & return & "Физический транспорт: " & physicalURI & return & "PAPPL: http://localhost:8132/" & return & return & modeInfo buttons {"Открыть управление", "Закрыть"} default button "Закрыть" with title "HP M1132"
+    set doneDialog to display dialog "Готово. В macOS появился HP LaserJet M1132 Native." & return & return & "Физический транспорт: " & connectionText & return & "PAPPL: http://localhost:8132/" & return & return & modeInfo buttons {"Открыть управление", "Закрыть"} default button "Закрыть" with title "HP M1132"
     if button returned of doneDialog is "Открыть управление" then open location "http://localhost:8132/"
   on error errText number errNum
     display dialog "Настройка не закончилась. Код " & errNum & return & errText buttons {"OK"} default button 1 with icon stop

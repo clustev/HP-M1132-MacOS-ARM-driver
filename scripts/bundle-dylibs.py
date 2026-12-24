@@ -27,12 +27,15 @@ def rpaths(owner):
             for candidate in lines[i + 1:i + 8]:
                 stripped = candidate.strip()
                 if stripped.startswith('path '):
-                    result.append(stripped.split(' ', 2)[1])
+                    result.append(stripped[5:].rsplit(' (offset ', 1)[0])
                     break
     return result
 
 def resolve(dep, owner):
     if dep.startswith(SYSTEM): return None
+    if dep.startswith('@executable_path/'):
+        p = exe.parent / dep[len('@executable_path/'):]
+        return p.resolve() if p.exists() else None
     if dep.startswith('@loader_path/'):
         p = owner.parent / dep[len('@loader_path/'):]
         return p.resolve() if p.exists() else None
@@ -75,7 +78,8 @@ while queue:
         queue.append(src)
 
 # Rewrite executable dependencies to the bundled rpath.
-subprocess.run(['install_name_tool','-add_rpath','@executable_path/../lib',str(exe)], check=False, stderr=subprocess.DEVNULL)
+if seen and '@executable_path/../lib' not in rpaths(exe):
+    subprocess.run(['install_name_tool','-add_rpath','@executable_path/../lib',str(exe)], check=True)
 for dep in otool(exe):
     if dep.startswith(SYSTEM):
         continue
@@ -88,10 +92,16 @@ for dep in otool(exe):
 # Rewrite copied dylibs to load each other from the same directory.
 for leaf, src in seen.items():
     target=dst/leaf
-    subprocess.run(['install_name_tool','-id','@rpath/'+leaf,str(target)], check=False)
-    for dep in otool(target):
+    subprocess.run(['install_name_tool','-id','@rpath/'+leaf,str(target)], check=True)
+    for dep in otool(target)[1:]:
         resolved=resolve(dep, src)
         if resolved and resolved.name in seen:
             subprocess.check_call(['install_name_tool','-change',dep,'@loader_path/'+resolved.name,str(target)])
     subprocess.run(['codesign','--force','--sign','-',str(target)], check=True)
+for owner in [exe] + [dst/name for name in seen]:
+    for dep in otool(owner):
+        if dep.startswith(SYSTEM):
+            continue
+        if not dep.startswith(('@loader_path/', '@rpath/', '@executable_path/')) or not resolve(dep, owner) in [dst/name for name in seen]:
+            raise SystemExit(f'Unresolved bundled load command in {owner}: {dep}')
 print(f'bundled {len(seen)} non-system dylibs')
