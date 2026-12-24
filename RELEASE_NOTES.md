@@ -1,21 +1,22 @@
-**HP LaserJet Professional M1132 MFP · Apple Silicon · macOS 13+**  
-Предварительная версия с печатью по USB, RAW TCP и Windows SMB и сканированием по USB без Rosetta.
+# HP M1132 Driver 0.17.0-alpha17
 
-## Что изменилось в alpha16
+Pre-release of the native Apple Silicon driver for HP LaserJet M1132 printing over USB, RAW TCP, or Windows SMB, with native USB scanning.
 
-- Сканер проверяет размер USB-пакетов, границы области, длину строки и наличие изображения. Некорректный ответ устройства завершает задание с ошибкой.
-- Устаревший ответ службы больше не перезаписывает состояние после переключения сканера. Диагностика и удаление учитывают путь установки приложения.
-- Пробная страница отслеживается в исходной очереди. Исправлены обработка неполного чтения растра и освобождение ресурсов при ошибках сборки.
-- Исправлен выбор папки в тесте ImageCaptureCore. На физическом M1132 подтверждён скан в оттенках серого при 300 DPI, 2480×3508 пикселей.
+## Changes
 
-## Установка
+- Translated the application interface, setup and service errors, test page, and project documentation into English.
+- Scanner validates USB packet sizes, image bounds, line lengths, and image presence; malformed device responses fail the scan job.
+- Stale service responses no longer overwrite scanner state after a mode change. Diagnostics and removal resolve the installed application path.
+- Test pages are tracked in the selected queue. Raster short reads and resource cleanup on build errors are handled.
 
-1. Скачайте **HP-M1132-Driver-0.16.0-alpha16.dmg** и перенесите приложение в «Программы».
-2. При обновлении закройте старую версию, замените приложение и выберите «Настроить» для существующей очереди.
-3. Для сканирования включите его на вкладке USB. В «Захвате изображений» выберите **HP LaserJet M1132 MFP USB**.
+## Installation
 
-## Ограничения
+1. Download `HP-M1132-Driver-0.17.0-alpha17.dmg` and move the app to Applications.
+2. For an existing installation, quit the previous version, replace it, and select Configure for the existing queue.
+3. Enable scanning on the USB tab. In Image Capture, select **HP LaserJet M1132 MFP USB**.
 
-Подпись локальная, без нотариального заверения Apple. Старый модуль HP может показываться отдельной записью. Нижние примерно 12 мм A4 при сканировании дополняются белым. Совместимость с macOS 28 пока не подтверждена.
+## Limitations
 
-Архив **Source** содержит исходники этой сборки. Файл **SHA256SUMS.txt** позволяет проверить DMG и архив.
+The app is locally signed and not notarized by Apple. A legacy HP scanner module may appear as a separate entry. The bottom 12 mm of A4 scans are padded white. Compatibility with macOS 28 has not been confirmed.
+
+The Source archive contains this release's source. `SHA256SUMS.txt` can be used to verify the DMG and source archive.
