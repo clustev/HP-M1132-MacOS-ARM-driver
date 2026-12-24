@@ -20,11 +20,19 @@ FIRST_ADD=0
 COMMITTED=0
 umask 077
 
+PENDING_PLIST=""
+SESSION=0
+CHILD=""
+if [[ "${1:-}" == --session ]]; then
+  SESSION=1
+  shift
+fi
 PHYSICAL_URI="${1:-}"
 LOCATION="${2:-HP M1132}"
 
 case "$PHYSICAL_URI" in
-  usb://*|m1132raw://*|--list-usb) ;;
+  usb://*|m1132raw://*|--list-usb|--check-idle) ;;
+  --resume) [[ "$SESSION" == 1 && -f "$STATE" ]] || exit 66 ;;
   windows-smb)
     [[ $# == 5 && -n "$3" && -n "$4" ]] || exit 64
     [[ -x /usr/libexec/cups/backend/smb ]] || {
@@ -37,7 +45,11 @@ esac
 
 wait_service() {
   local i=0
-  while ! /usr/bin/nc -z localhost 8132 >/dev/null 2>&1; do
+  while ! /usr/bin/nc -z -G 1 localhost 8132 >/dev/null 2>&1; do
+    if [[ -n "$CHILD" ]] && ! kill -0 "$CHILD" 2>/dev/null; then
+      echo 'Движок печати завершился при запуске. Проверьте журнал.' >&2
+      return 1
+    fi
     i=$((i + 1))
     if [ "$i" -ge 40 ]; then
       echo "PAPPL service did not open localhost:8132" >&2
@@ -47,22 +59,40 @@ wait_service() {
   done
 }
 
-start_service() {
-  if ! /usr/bin/nc -z localhost 8132 >/dev/null 2>&1; then
-    /bin/launchctl kickstart "$TARGET" >/dev/null
+stop_child() {
+  if [[ -n "$CHILD" ]]; then
+    kill -TERM "$CHILD" 2>/dev/null || true
+    wait "$CHILD" 2>/dev/null || true
+    CHILD=""
   fi
-  wait_service
+}
+
+stop_service() {
+  if [[ "$SESSION" == 1 ]]; then stop_child
+  else /bin/launchctl bootout "$TARGET" >/dev/null
+  fi
+}
+
+start_service() {
+  if [[ "$SESSION" == 1 ]]; then
+    check_port || return 1
+    "$BIN" server </dev/null >>"$STATE_BASE/agent.log" 2>&1 &
+    CHILD=$!
+  elif ! /usr/bin/nc -z -G 1 localhost 8132 >/dev/null 2>&1; then
+    /bin/launchctl kickstart "$TARGET" >/dev/null || return 1
+  fi
+  wait_service || return 1
+  if [[ -n "$CHILD" ]]; then kill -0 "$CHILD" 2>/dev/null || return 1; fi
 }
 
 restart_service() {
-  /bin/launchctl bootout "$TARGET" >/dev/null 2>&1 || true
-  local n=0
-  until /bin/launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null; do
-    n=$((n+1))
-    [[ $n -le 15 ]] || return 1
-    /bin/sleep 0.2
-  done
-  wait_service
+  if [[ "$SESSION" == 1 ]]; then
+    stop_child
+    start_service
+  else
+    register_agent || return 1
+    wait_service
+  fi
 }
 
 queue_exists() {
@@ -114,7 +144,15 @@ prepare_profile() {
   # The marker contains no credentials. Keep older profiles intact until commit.
   (set -C; : > "$PROFILES/$SMB_ID")
   if [[ -n "$login" ]]; then
-    "$BIN" --smb-save "$SMB_ID" "$server" "$share" "$login"
+    if [[ "$SESSION" == 1 ]]; then
+      # Keep the control pipe open after consuming exactly one password line.
+      local secret
+      IFS= read -r secret || return 65
+      printf '%s\n' "$secret" | "$BIN" --smb-save "$SMB_ID" "$server" "$share" "$login"
+      unset secret
+    else
+      "$BIN" --smb-save "$SMB_ID" "$server" "$share" "$login"
+    fi
   else
     "$BIN" --smb-save "$SMB_ID" "$server" "$share" "" </dev/null
   fi
@@ -151,6 +189,16 @@ cleanup() {
     /bin/rm -f "$STATE.stage.$$" "$STATE.restore.$$" "$LOCK/pid"
     /bin/rmdir "$LOCK"
   fi
+  if [[ -n "$PENDING_PLIST" ]]; then /bin/rm -f "$PENDING_PLIST"; fi
+  if [[ "$SESSION" == 1 && "$rc" == 0 && -n "$CHILD" && "$PHYSICAL_URI" != --list-usb ]]; then
+    # EOF on the result pipe signals that setup finished. The separate stdin
+    # pipe is owned by SwiftUI. Closing it (including on app exit) stops PAPPL.
+    trap 'stop_child; exit 0' INT TERM HUP
+    printf '\nM1132_SESSION_READY\n'
+    exec >/dev/null 2>&1
+    IFS= read -r _ || true
+  fi
+  stop_child
   exit "$rc"
 }
 trap cleanup EXIT
@@ -159,7 +207,7 @@ trap 'exit 130' INT TERM HUP
 restore_snapshot() {
   local backup="$1"
   echo "New physical queue failed. Restoring previous PAPPL state..." >&2
-  /bin/launchctl bootout "$TARGET" >/dev/null 2>&1 || true
+  stop_service 2>/dev/null || true
   [[ -f "$backup" && ! -L "$backup" ]] || return 1
   /bin/cp -p "$backup" "$STATE.restore.$$" || return 1
   /bin/chmod 600 "$STATE.restore.$$" || return 1
@@ -199,8 +247,20 @@ add_physical_queue() {
 }
 
 [[ -x "$BIN" ]] || { echo "Printer Application binary is not installed." >&2; exit 66; }
+if [[ "$PHYSICAL_URI" == --check-idle ]]; then
+  STEP="Проверка очереди"
+  [[ -z "$(/usr/bin/lpstat -o "$MAC_QUEUE" 2>/dev/null)" ]] || exit 75
+  /usr/bin/nc -z -G 1 localhost 8132 >/dev/null 2>&1 || exit 0
+  assert_idle || exit 75
+  exit 0
+fi
 STEP="Запуск фоновой службы"
 prepare_agent
+if [[ "$PHYSICAL_URI" == --resume ]]; then
+  start_service
+  queue_exists || exit 77
+  exit 0
+fi
 
 if [[ "$PHYSICAL_URI" == --list-usb ]]; then
   STEP="Поиск USB-принтера"
@@ -281,7 +341,7 @@ if queue_exists; then
   # Quiesce PAPPL before taking the rollback copy. This flushes any pending
   # state update and gives us a coherent snapshot rather than racing its writer.
   STEP="Сохранение текущего состояния PAPPL"
-  /bin/launchctl bootout "$TARGET" >/dev/null
+  stop_service
   STOPPED=1
   if [[ ! -f "$STATE" || -L "$STATE" ]]; then
     # Bring the old configuration back before returning an error.

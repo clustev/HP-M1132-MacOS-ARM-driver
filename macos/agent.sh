@@ -14,20 +14,67 @@ export XDG_CONFIG_HOME="$STATE_BASE"
 unset SNAP_COMMON M1132_FOO2ZJS_NETWORK M1132_FOO2ZJS_USB CUPS_SERVER
 umask 077
 
+agent_loaded() {
+  /bin/launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1
+}
+
+check_port() {
+  local n
+  for n in 1 2 3 4 5; do
+    if ! /usr/bin/nc -z -G 1 localhost 8132 >/dev/null 2>&1; then return 0; fi
+    /bin/sleep 0.2
+  done
+  echo 'Порт 8132 занят другой службой или другим пользователем.' >&2
+  return 69
+}
+
+register_agent() {
+  # A previous bootout can finish asynchronously. A successful registration
+  # can also race another launchd load. Never force-enable a disabled service.
+  local n err="" code=0
+  for n in 1 2 3 4; do
+    if agent_loaded; then return 0; fi
+    if err="$(/bin/launchctl bootstrap "$DOMAIN" "$PLIST" 2>&1)"; then
+      return 0
+    else
+      code=$?
+    fi
+    /bin/sleep 0.35
+  done
+  if agent_loaded; then return 0; fi
+  printf 'launchctl bootstrap %s (код %d)\n' "$DOMAIN" "$code" >&2
+  printf '%s\n' "$err" | /usr/bin/grep -v 're-running the command as root' >&2 || true
+  /bin/launchctl print-disabled "$DOMAIN" 2>/dev/null | /usr/bin/grep -F "$LABEL" >&2 || true
+  /usr/bin/stat -f 'plist uid=%u mode=%Lp' "$PLIST" >&2 || true
+  return 81
+}
+
 prepare_agent() {
-  local pending="$PLIST.new.$$"
+  local pending
   [[ "$BASE" != /Volumes/* && "$BASE" != *"/AppTranslocation/"* ]] || {
     echo 'Перенесите приложение в «Программы» и откройте его оттуда.' >&2
     return 66
   }
-  mkdir -p "$STATE_BASE/spool" "$STATE_BASE/lib" "$HOME/Library/LaunchAgents"
+  mkdir -p "$STATE_BASE/spool" "$STATE_BASE/lib"
   chmod 700 "$STATE_BASE" "$STATE_BASE/spool" "$STATE_BASE/lib"
   cd "$STATE_BASE"
-  if [[ ! -e "$PLIST" ]] && /bin/launchctl print system/com.alessia.hp-m1132-printer-app >/dev/null 2>&1; then
+  if /bin/launchctl print system/com.alessia.hp-m1132-printer-app >/dev/null 2>&1; then
     echo 'Сначала отключите прежнюю системную службу.' >&2
     return 80
   fi
-  /bin/cp "$BASE/agent.plist" "$pending"
+  /bin/cp "$BASE/hp-m1132-printer-app.conf" "$STATE_BASE/hp-m1132-printer-app.conf"
+  if [[ "$SESSION" == 1 ]]; then
+    if agent_loaded; then
+      echo 'Фоновая служба уже зарегистрирована. Повторите обычную настройку.' >&2
+      return 69
+    fi
+    check_port
+    return 0
+  fi
+  mkdir -p "$HOME/Library/LaunchAgents" || return 81
+  pending="$(/usr/bin/mktemp "$HOME/Library/LaunchAgents/.m1132.XXXXXXXX")" || return 81
+  PENDING_PLIST="$pending"
+  /bin/cat "$BASE/agent.plist" > "$pending"
   /usr/bin/plutil -insert ProgramArguments.0 -string "$BIN" "$pending"
   /usr/bin/plutil -replace WorkingDirectory -string "$STATE_BASE" "$pending"
   /usr/bin/plutil -replace EnvironmentVariables.XDG_CONFIG_HOME -string "$STATE_BASE" "$pending"
@@ -35,26 +82,20 @@ prepare_agent() {
   /usr/bin/plutil -insert StandardErrorPath -string "$STATE_BASE/agent.log" "$pending"
   /usr/bin/plutil -insert StandardOutPath -string "$STATE_BASE/agent.log" "$pending"
   /usr/bin/plutil -lint "$pending" >/dev/null
-  /bin/cp "$BASE/hp-m1132-printer-app.conf" "$STATE_BASE/hp-m1132-printer-app.conf"
-  if ! /usr/bin/cmp -s "$pending" "$PLIST"; then
-    if /bin/launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
-      assert_idle
-      /bin/launchctl bootout "$DOMAIN/$LABEL"
+  /bin/chmod 600 "$pending"
+  if agent_loaded; then
+    if /usr/bin/cmp -s "$pending" "$PLIST"; then
+      /bin/rm -f "$pending"
+      PENDING_PLIST=""
+      return 0
     fi
-    /bin/mv -f "$pending" "$PLIST"
-  else
-    /bin/rm -f "$pending"
+    assert_idle
+    /bin/launchctl bootout "$DOMAIN/$LABEL"
   fi
-  if ! /bin/launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
-    if /usr/bin/nc -z localhost 8132 >/dev/null 2>&1; then
-      echo 'Порт 8132 занят другой службой или другим пользователем.' >&2
-      return 69
-    fi
-    /bin/launchctl bootstrap "$DOMAIN" "$PLIST" || {
-      echo 'Разрешите работу HP M1132 Driver в фоновом режиме в настройках macOS.' >&2
-      return 69
-    }
-  fi
+  check_port
+  /bin/mv -f "$pending" "$PLIST" || return 81
+  PENDING_PLIST=""
+  register_agent
 }
 
 create_queue() {

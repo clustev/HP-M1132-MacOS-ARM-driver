@@ -73,6 +73,48 @@ def validate(mode):
     print('Validate-Job', mode, hex(code), flush=True)
     assert code == (0x040b if mode == 'invalid-mode' else 0), data[:300]
 
+def session_roundtrip(args, name):
+    # Exercise the actual Swift session controller taken from Setup.swift.
+    with subprocess.Popen([str(controller), str(helper), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True) as proc:
+        try:
+            import select
+            assert select.select([proc.stdout], [], [], 40)[0], 'Session startup timed out'
+            assert proc.stdout.readline().strip() == 'READY', name
+            assert subprocess.run(['launchctl', 'print', label], capture_output=True).returncode != 0
+            validate('auto')
+            run('/usr/bin/lp','-d',queue,color_document())
+            read_job(listener, name)
+            time.sleep(1)
+        finally:
+            proc.stdin.close()
+            assert proc.wait(timeout=20) == 0
+    assert subprocess.run(['/usr/bin/nc','-z','localhost','8132']).returncode != 0
+    print(name, 'session stopped cleanly',flush=True)
+
+controller = Path(os.environ['RUNNER_TEMP']) / 'test-session'
+ui = Path('macos/Setup.swift').read_text()
+harness = Path(os.environ['RUNNER_TEMP']) / 'SessionTest.swift'
+harness.write_text('import Foundation\n' + ui[ui.index('struct Reply {'):ui.index('enum Commands {')] +
+    'enum Commands { static let helper = CommandLine.arguments[1] }\n' +
+    ui[ui.index('final class PrintSession {'):ui.index('@MainActor final class SetupModel')] + """
+@main struct SessionTest {
+    static func main() async {
+        let session = PrintSession()
+        let result = await session.start(Array(CommandLine.arguments.dropFirst(2)), password: nil)
+        if result.code != 0 {
+            FileHandle.standardError.write(Data(result.text.utf8))
+            exit(2)
+        }
+        print("READY")
+        fflush(stdout)
+        _ = readLine()
+        await session.stop()
+    }
+}
+""")
+run('xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', str(harness), '-o', str(controller))
+
 assert not state.exists()
 assert run(engine/'bin/hp-m1132-queue-state', capture_output=True).stdout.strip() == 'missing'
 with socket.socket() as listener:
@@ -82,6 +124,19 @@ with socket.socket() as listener:
     target = f'm1132raw://127.0.0.1:{listener.getsockname()[1]}'
     helper = engine / 'bin/hp-m1132-configure'
     try:
+        # Exercise the exact reported state (no queue, registration unavailable)
+        # on this job's disposable user account. Always restore the test label.
+        run('launchctl', 'disable', label)
+        try:
+            refused = subprocess.run([helper, target], text=True, capture_output=True, timeout=30)
+            print('Registration disabled:', refused.returncode, refused.stderr, flush=True)
+            assert refused.returncode == 81 and 'as root' not in refused.stderr
+            assert run(engine/'bin/hp-m1132-queue-state', capture_output=True).stdout.strip() == 'missing'
+            session_roundtrip([target], 'Foreground setup')
+            session_roundtrip(['--resume'], 'Foreground resume')
+            session_roundtrip([target], 'Foreground reconfigure')
+        finally:
+            run('launchctl', 'enable', label)
         run(helper, target)
         plist = Path.home()/'Library/LaunchAgents/com.alessia.hp-m1132.agent.plist'
         assert plistlib.loads(plist.read_bytes())['ProgramArguments'] == [str(engine/'bin/hp-m1132-printer-app'), 'server']

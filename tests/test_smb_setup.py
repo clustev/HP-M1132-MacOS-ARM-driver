@@ -18,10 +18,22 @@ case $cmd in
  osascript) [[ "$S" != lpadmin ]] || exit 1; echo enabled > mac;;
  launchctl) case "$1" in
   bootout) echo down > service;;
-  bootstrap) echo up > service;;
-  print) [[ "$2" != system/* ]] || exit 1;;
+  bootstrap)
+    if [[ "$S" == refusal || ( "$S" == transient && ! -f retried ) ]]; then
+      touch retried
+      echo "Bootstrap failed: 5: Input/output error" >&2
+      echo "Try re-running the command as root for richer errors." >&2
+      exit 5
+    fi
+    if [[ "$S" == raced && ! -f retried ]]; then
+      touch retried; echo up > service; exit 5
+    fi
+    echo up > service;;
+  print)
+    if [[ "$2" == system/* ]]; then [[ "$S" == legacy ]] || exit 1
+    else grep -q up service || exit 1; fi;;
  esac;;
- nc) grep -q up service;;
+ nc) grep -q up service || exit 1;;
  hp-m1132-printer-app) case "$1" in
   --smb-save)
     [[ "$S" != keyfail && "$3" == "pc01" && "$4" == "My HP" ]] || exit 1
@@ -67,7 +79,7 @@ def run(case):
         state.write_text('' if case == 'first' else 'old')
         if case not in ('first', 'lpadmin', 'ru_raw', 'retry', 'cups_down'):
             (d / 'mac').write_text('disabled' if case == 'paused' else 'enabled')
-        (d / 'service').write_text('up')
+        (d / 'service').write_text('down' if case in ('refusal','raced','transient') else 'up')
         (d / 'plist').touch()
         (d / 'base/agent.plist').touch()
         (d / 'base/hp-m1132-printer-app.conf').touch()
@@ -95,18 +107,26 @@ def run(case):
         args = ['windows-smb', 'Windows SMB', 'pc01', 'My HP', '' if case == 'guest' else r'DOMAIN\ivan']
         if case == 'list':
             args = ['--list-usb']
-        if case in ('custom','raw', 'ru_raw', 'retry', 'cups_down', 'conflict'):
+        if case in ('transient','raced','legacy','refusal','custom','raw', 'ru_raw', 'retry', 'cups_down', 'conflict'):
             args = ['m1132raw://192.168.77.200:' + ('19100' if case == 'custom' else '9100')]
         test_file = d / 'configure'
         test_file.write_text(script)
         r = subprocess.run(['/bin/bash', str(test_file), *args], input='' if case == 'cancel' else 'FakePass !\n', text=True,
                            capture_output=True, timeout=15, env=dict(os.environ, D=tmp,
                            STATE=str(state), NEW=NEW, S=case))
+        if case in ('refusal','legacy'):
+            assert r.returncode == (81 if case == 'refusal' else 80), r
+            if case == 'refusal':
+                assert 'Bootstrap failed: 5' in r.stderr and 'as root' not in r.stderr
+                assert (d/'log').read_text().count('launchctl bootstrap') == 4
+            assert 'lpadmin' not in (d/'log').read_text()
+            assert state.read_text() == 'old' and not list((d/'launch').glob('.m1132.*'))
+            return
         if case == 'list':
             assert r.returncode == 0 and r.stdout.splitlines() == ['usb://HP/One', 'usb://HP/Two'], r
             assert state.read_text() == 'old'
             return
-        ok = case in ('custom','disable','auth', 'guest', 'paused', 'first', 'raw', 'ru_raw', 'retry')
+        ok = case in ('raced','transient','custom','disable','auth', 'guest', 'paused', 'first', 'raw', 'ru_raw', 'retry')
         assert (r.returncode == 0) == ok, (case, r.returncode, r.stderr)
         if case in ('cups_down','conflict'):
             assert 'Запрос очереди' in r.stderr and ' delete' not in (d/'log').read_text(), r
@@ -115,7 +135,7 @@ def run(case):
         if case == 'retry':
             assert (d/'retried').exists()
         if ok:
-            expected = args[0] if case in ('custom','raw','ru_raw','retry') else 'm1132smb://localhost/' + NEW
+            expected = args[0] if case in ('transient','raced','legacy','refusal','custom','raw','ru_raw','retry') else 'm1132smb://localhost/' + NEW
             assert state.read_text().strip() == expected, case
         elif case != 'restore':
             assert state.read_text() == 'old', case
@@ -129,7 +149,7 @@ def run(case):
             expected = 'disabled' if case == 'paused' else 'enabled'
             assert (d / 'mac').read_text().strip() == expected, case
 
-for scenario in ('custom','cups_busy','ru_raw','cups_down','retry','conflict','list','auth','guest','first','raw','paused','missing','cancel','keyfail','busy',
+for scenario in ('raced','transient','refusal','legacy','custom','cups_busy','ru_raw','cups_down','retry','conflict','list','auth','guest','first','raw','paused','missing','cancel','keyfail','busy',
                  'query','disable','pause','snapshot','restore','add','lpadmin','verify'):
     run(scenario)
-print('Setup: 24 USB discovery, SMB, RAW, rollback and cancellation scenarios OK')
+print('Setup: 28 USB discovery, SMB, RAW, rollback and cancellation scenarios OK')

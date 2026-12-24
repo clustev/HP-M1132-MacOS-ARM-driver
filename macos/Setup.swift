@@ -101,6 +101,62 @@ enum Commands {
     }
 }
 
+// Keep the helper's stdin open only while the UI owns this print session.
+// Its child PAPPL process is stopped by the helper when the pipe reaches EOF.
+final class PrintSession {
+    let process = Process()
+    private let input = Pipe()
+
+    func start(_ args: [String], password: String?) async -> Reply {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                let output = Pipe()
+                process.executableURL = URL(fileURLWithPath: Commands.helper)
+                process.arguments = ["--session"] + args
+                process.standardInput = input
+                process.standardOutput = output
+                process.standardError = output
+                do {
+                    try process.run()
+                    if let password {
+                        try input.fileHandleForWriting.write(contentsOf: Data((password + "\n").utf8))
+                    }
+                    var result = Data()
+                    let marker = Data("\nM1132_SESSION_READY\n".utf8)
+                    while true {
+                        let block = output.fileHandleForReading.availableData
+                        if block.isEmpty { break }
+                        result.append(block)
+                        if result.suffix(marker.count) == marker {
+                            continuation.resume(returning: Reply(code: 0, text: ""))
+                            return
+                        }
+                    }
+                    try? input.fileHandleForWriting.close()
+                    process.waitUntilExit()
+                    continuation.resume(returning: Reply(code: process.terminationStatus,
+                        text: String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))
+                } catch {
+                    try? input.fileHandleForWriting.close()
+                    continuation.resume(returning: Reply(code: -1, text: error.localizedDescription))
+                }
+            }
+        }
+    }
+
+    func close() { try? input.fileHandleForWriting.close() }
+
+    func stop() async {
+        close()
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async { [self] in
+                process.waitUntilExit()
+                done.resume()
+            }
+        }
+    }
+}
+
 @MainActor final class SetupModel: ObservableObject {
     @Published var mode: Mode = .raw {
         didSet {
@@ -124,6 +180,12 @@ enum Commands {
     @Published var committing = false
     @Published var offline = false
     @Published var migration = false
+    @Published var offerSession = false
+    private var useSession = false
+    private var registrationError = ""
+    private var queueMissing = true
+    private var session: PrintSession?
+    private var sessionRunning: Bool { session?.process.isRunning == true }
     @Published var failed = false
     @Published var ready = false
     @Published var message = ""
@@ -156,8 +218,9 @@ enum Commands {
         let agent = await Commands.run("/bin/launchctl", ["print","gui/\(getuid())/com.alessia.hp-m1132.agent"], timeout: 4)
         let service = await Commands.run("/usr/bin/nc", ["-z","-G","2","localhost","8132"], timeout: 3)
         guard token == generation else { return }
-        ready = queue.text == "enabled" && agent.code == 0 && service.code == 0
-        if ready { status = "Очередь готова" }
+        queueMissing = queue.text == "missing" || queue.code != 0
+        ready = queue.text == "enabled" && (agent.code == 0 || sessionRunning) && service.code == 0
+        if ready { status = sessionRunning ? "Печать при открытом приложении" : "Очередь готова" }
         else if queue.text == "paused" { status = "Очередь приостановлена" }
         else if queue.code != 0 { status = "Ошибка очереди"; details = queue.text }
         else if agent.code == 0 && service.code != 0 { status = "Служба недоступна" }
@@ -166,13 +229,18 @@ enum Commands {
 
     func diagnostics() async {
         await loadStatus()
-        let info = await Commands.run("/usr/bin/lpstat", ["-p", Commands.queue, "-o", Commands.queue], timeout: 5)
+        let info: Reply
+        if queueMissing {
+            info = Reply(code: 0, text: "Очередь macOS пока недоступна.")
+        } else {
+            info = await Commands.run("/usr/bin/lpstat", ["-p", Commands.queue, "-o", Commands.queue], timeout: 5)
+        }
         let log = await Commands.tail()
         let startup = await Commands.run("/usr/bin/tail", ["-n","8", (Commands.log as NSString).deletingLastPathComponent + "/agent.log"], timeout: 3)
         let lastJob = log.components(separatedBy: "Validate-Job").last ?? log
         let reason = Commands.reason(lastJob) ?? ""
         report = ["HP M1132 Driver  ·  \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")",
-                  status, details, reason, info.text, startup.code == 0 ? startup.text : "", log].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                  status, registrationError, details, reason, info.text, startup.code == 0 ? startup.text : "", log].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     func fail(_ reason: String) {
@@ -224,6 +292,46 @@ enum Commands {
         }
     }
 
+    func open() async {
+        await loadStatus()
+        guard !busy, !ready, !queueMissing, UserDefaults.standard.bool(forKey: "printInApp") else { return }
+        let agent = await Commands.run("/bin/launchctl", ["print", "gui/\(getuid())/com.alessia.hp-m1132.agent"], timeout: 3)
+        guard !busy, agent.code != 0 else { return }
+        useSession = true
+        configure(["--resume"])
+    }
+
+    func chooseSession() {
+        useSession = true
+        configure(pending)
+    }
+
+    private func runSetup(_ args: [String], scan: Bool) async -> Reply {
+        let secret = mode == .smb && !guest && args.first == "windows-smb" ? password : nil
+        guard useSession else { return await Commands.run(Commands.helper, args, secret: secret) }
+        if let prior = session, prior.process.isRunning {
+            let idle = await Commands.run(Commands.helper, ["--check-idle"], timeout: 8)
+            guard idle.code == 0 else { return Reply(code: 75, text: "Дождитесь окончания печати") }
+            await prior.stop()
+            session = nil
+        }
+        let next = PrintSession()
+        let result = await next.start(args, password: secret)
+        if result.code == 0 && !scan {
+            session = next
+            next.process.terminationHandler = { [weak self] task in
+                Task { @MainActor in
+                    guard let self, self.session?.process === task, !self.committing else { return }
+                    self.ready = false
+                    self.status = "Служба остановлена"
+                }
+            }
+        } else if result.code != 0 {
+            useSession = false
+        }
+        return result
+    }
+
     func retry(migrate: Bool = false) { configure(pending, migrate: migrate) }
 
     private func configure(_ args: [String], migrate: Bool = false) {
@@ -238,7 +346,13 @@ enum Commands {
                 let move = await Commands.migrate()
                 guard move.code == 0 else { fail(move.explanation); return }
             }
-            let result = await Commands.run(Commands.helper, args, secret: mode == .smb && !guest ? password : nil)
+            let result = await runSetup(args, scan: scan)
+            if result.code == 81 {
+                registrationError = result.text
+                message = ""
+                offerSession = true
+                return
+            }
             if result.code == 80 { message = ""; migration = true; return }
             password = ""
             guard result.code == 0 else {
@@ -254,6 +368,12 @@ enum Commands {
                 return
             }
             let prefs = UserDefaults.standard
+            prefs.set(useSession, forKey: "printInApp")
+            if args.first == "--resume" {
+                await loadStatus()
+                message = ""
+                return
+            }
             prefs.set(mode.rawValue, forKey: "mode")
             if mode == .raw {
                 prefs.set(host, forKey: "host")
@@ -263,7 +383,7 @@ enum Commands {
                 prefs.set(share, forKey: "share")
             }
             await loadStatus()
-            message = ready ? "Настройки сохранены" : status
+            message = ready ? (sessionRunning ? "Оставьте приложение открытым" : "Настройки сохранены") : status
         }
     }
 
@@ -396,6 +516,15 @@ struct SetupView: View {
             Button("Отмена", role: .cancel) {}
             Button("Настроить всё равно") { model.retry() }
         }
+        .alert("Не удалось запустить фоновую службу", isPresented: $model.offerSession) {
+            Button("Отмена", role: .cancel) {
+                model.password = ""
+                model.fail("Регистрация службы не удалась")
+            }
+            Button("Печатать в приложении") { model.chooseSession() }
+        } message: {
+            Text("Печать будет доступна, пока приложение открыто. Окно можно свернуть.")
+        }
         .alert("Перейти на новую версию?", isPresented: $model.migration) {
             Button("Отмена", role: .cancel) { model.password = "" }
             Button("Продолжить") { model.retry(migrate: true) }
@@ -455,7 +584,7 @@ struct DriverApp: App {
             }
             .task {
                 if args.dropFirst().first == "--self-test" { await exerciseUI() }
-                else { await model.loadStatus() }
+                else { await model.open() }
             }
         }
         .windowResizability(.contentSize)

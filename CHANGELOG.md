@@ -1,3 +1,10 @@
+## 0.10.0-alpha10
+
+- Retry failed per-user registration and reconcile an already-loaded agent. Check the legacy service even with a stale plist. Generate fresh user-owned settings on retry.
+- Offer an explicit foreground print session when LaunchAgent registration fails. Its lifetime follows the open app. Restore saved printer state on the next launch.
+- Preserve launchctl diagnostics without suggesting root. Skip lpstat for a missing queue.
+- Exercise declined registration, first setup, resume, reconfiguration, PDF printing and orderly shutdown in the macOS integration test.
+
 ## 0.9.0-alpha9
 
 - Accept known monochrome, auto, bi-level and color requests on the monochrome IPP endpoint. Preserve strict validation of unsupported keywords.
