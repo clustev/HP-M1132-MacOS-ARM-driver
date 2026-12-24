@@ -10,5 +10,7 @@ BIN="$(/usr/bin/plutil -extract ProgramArguments.0 raw "$PLIST")"
 [[ -x "$BIN" ]] || exit 1
 read -r -p "Remove all HP M1132 driver queues, this user's agent, profiles and state? Type YES: " answer
 [[ "$answer" == YES ]] || exit 0
+SCANNER="/Applications/HP M1132 Driver.app/Contents/Resources/Engine/bin/hp-m1132-scanner"
+if [[ -x "$SCANNER" ]]; then "$SCANNER" disable; fi
 "${BIN%/*}/hp-m1132-configure" --purge
 echo "Move HP M1132 Driver.app to Trash."

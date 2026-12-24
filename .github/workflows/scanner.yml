@@ -1,0 +1,24 @@
+name: Native USB AirScan checks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, feature/usb-airscan]
+    paths:
+      - scanner/**
+      - tests/test_scanner_*
+      - .github/workflows/scanner.yml
+
+permissions:
+  contents: read
+
+jobs:
+  airscan:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify eSCL with ImageCaptureCore simulator
+        run: bash tests/test_scanner_airscan.sh

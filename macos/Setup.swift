@@ -25,6 +25,7 @@ enum Commands {
     static let bin = (Bundle.main.resourcePath ?? "") + "/Engine/bin/"
     static let driver = bin + "hp-m1132-printer-app"
     static let helper = bin + "hp-m1132-configure"
+    static let scannerHelper = bin + "hp-m1132-scanner"
     static let log = NSHomeDirectory() + "/Library/Application Support/HP M1132 Driver/driver.log"
     static let queue = "HP_M1132_Native"
 
@@ -320,6 +321,10 @@ struct Installed: Identifiable {
     @Published var guest = false
     @Published var devices: [String] = []
     @Published var selected = ""
+    @Published var scannerEnabled = false
+    @Published var scannerStatus = "Служба выключена"
+    @Published var scannerLegacyModule = false
+    @Published var scannerBusy = false
     @Published var busy = false
     @Published var committing = false
     @Published var offline = false
@@ -462,6 +467,7 @@ struct Installed: Identifiable {
         }
         if wake { await checkSelected() }
         await detectUSB(force: wake && mode == .usb)
+        if scannerEnabled { await refreshScannerStatus() }
         if !busy { await loadStatus() }
     }
 
@@ -498,6 +504,10 @@ struct Installed: Identifiable {
                     await session.stop()
                     self.session = nil
                 }
+                if FileManager.default.isExecutableFile(atPath: Commands.scannerHelper) {
+                    let scanner = await Commands.run(Commands.scannerHelper, ["disable"], timeout: 10)
+                    guard scanner.code == 0 else { fail(scanner.explanation); return }
+                }
                 reply = await Commands.run(Commands.helper, ["--purge"])
             } else {
                 destination = id
@@ -533,6 +543,83 @@ struct Installed: Identifiable {
         server = prefs.string(forKey: "server") ?? ""
         share = prefs.string(forKey: "share") ?? ""
         mode = Mode(rawValue: prefs.string(forKey: "mode") ?? "") ?? .raw
+        scannerEnabled = prefs.bool(forKey: "scannerEnabled")
+        if !CommandLine.arguments.contains("--self-test") {
+            Task {
+                if scannerEnabled {
+                    let result = await Commands.run(Commands.scannerHelper, ["enable"], timeout: 15)
+                    if result.code != 0 { details = result.explanation }
+                }
+                await refreshScannerStatus()
+            }
+        }
+    }
+
+    func refreshScannerStatus() async {
+        let result = await Commands.run(Commands.scannerHelper, ["status"], timeout: 5)
+        let legacy = await Commands.run(Commands.scannerHelper, ["legacy-module"], timeout: 3)
+        scannerLegacyModule = legacy.text == "present"
+        switch result.text {
+        case "ready": scannerStatus = "Сканер готов"
+        case "scanning": scannerStatus = "Сканирование"
+        case "starting": scannerStatus = "Подключаю сканер…"
+        case "disconnected": scannerStatus = "Сканер не подключён"
+        case "stopped": scannerStatus = "Служба выключена"
+        case "error": scannerStatus = "Ошибка подключения"
+        default: scannerStatus = result.code == 0 ? "Служба остановлена" : "Ошибка подключения"
+        }
+        let active = ["ready", "scanning", "starting", "disconnected", "error"].contains(result.text)
+        scannerEnabled = active
+        UserDefaults.standard.set(active, forKey: "scannerEnabled")
+        if result.code != 0 { details = result.explanation }
+    }
+
+    func setScannerEnabled(_ enabled: Bool) {
+        guard !scannerBusy else { return }
+        scannerBusy = true
+        scannerStatus = enabled ? "Запускаю службу…" : "Останавливаю службу…"
+        Task {
+            let result = await Commands.run(Commands.scannerHelper, [enabled ? "enable" : "disable"], timeout: 15)
+            scannerBusy = false
+            guard result.code == 0 else {
+                scannerStatus = "Ошибка подключения"
+                details = result.explanation
+                return
+            }
+            scannerEnabled = enabled
+            UserDefaults.standard.set(enabled, forKey: "scannerEnabled")
+            if enabled { try? await Task.sleep(nanoseconds: 800_000_000) }
+            await refreshScannerStatus()
+        }
+    }
+
+    func restartScanner() {
+        guard scannerEnabled, !scannerBusy else { return }
+        scannerBusy = true
+        scannerStatus = "Перезапускаю службу…"
+        Task {
+            let result = await Commands.run(Commands.scannerHelper, ["restart"], timeout: 10)
+            scannerBusy = false
+            if result.code != 0 {
+                scannerStatus = "Ошибка подключения"
+                details = result.explanation
+                return
+            }
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            await refreshScannerStatus()
+        }
+    }
+
+    func openImageCapture() {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Image_Capture") else {
+            scannerStatus = "Захват изображений не найден"
+            return
+        }
+        NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            if let error {
+                Task { @MainActor in self.scannerStatus = "Не удалось открыть Захват изображений"; self.details = error.localizedDescription }
+            }
+        }
     }
 
     var endpoint: (uri: String, target: String, port: String)? {
@@ -570,6 +657,7 @@ struct Installed: Identifiable {
     func diagnostics() async {
         await checkSelected()
         await loadStatus()
+        await refreshScannerStatus()
         let info: Reply
         if queueMissing {
             info = Reply(code: 0, text: "Очередь macOS пока недоступна.")
@@ -578,10 +666,13 @@ struct Installed: Identifiable {
         }
         let log = await Commands.tail()
         let startup = await Commands.run("/usr/bin/tail", ["-n","8", (Commands.log as NSString).deletingLastPathComponent + "/agent.log"], timeout: 3)
+        let scannerLog = await Commands.run("/usr/bin/tail", ["-n","40", (Commands.log as NSString).deletingLastPathComponent + "/scanner.log"], timeout: 3)
         let lastJob = log.components(separatedBy: "Validate-Job").last ?? log
         let reason = Commands.reason(lastJob) ?? ""
         report = ["HP M1132 Driver  ·  \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")",
-                  status, registrationError, details, reason, info.text, startup.code == 0 ? startup.text : "", log].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                  status, "Сканер: \(scannerStatus)", registrationError, details, reason, info.text,
+                  startup.code == 0 ? startup.text : "", scannerLog.code == 0 ? scannerLog.text : "", log]
+            .filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     func fail(_ reason: String) {
@@ -904,6 +995,43 @@ struct SetupView: View {
             }
     }
 
+    private var scannerIndicatorColor: Color {
+        switch model.scannerStatus {
+        case "Сканер готов": return .green
+        case "Сканирование": return .blue
+        case "Служба выключена", "Служба остановлена": return .secondary
+        default: return .orange
+        }
+    }
+
+    private var scannerControls: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 10) {
+                Toggle("Включить сканирование", isOn: Binding(
+                    get: { model.scannerEnabled },
+                    set: { model.setScannerEnabled($0) }
+                )).toggleStyle(.switch).disabled(model.scannerBusy)
+                Spacer(minLength: 4)
+                Circle().fill(scannerIndicatorColor).frame(width: 7, height: 7)
+                Text(model.scannerStatus).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }
+            HStack {
+                Button { model.openImageCapture() } label: {
+                    Label("Открыть Захват изображений", systemImage: "viewfinder")
+                }.buttonStyle(.link).disabled(!model.scannerEnabled)
+                Spacer()
+            }
+            if model.scannerLegacyModule {
+                Label("Обнаружен старый HP Scanner module. В Захвате изображений могут появиться две записи.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.secondary.opacity(0.15)))
+    }
+
     private var content: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
@@ -936,6 +1064,7 @@ struct SetupView: View {
                 .padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.secondary.opacity(0.15)))
                 .disabled(model.busy)
+            if model.mode == .usb { scannerControls }
             if !model.message.isEmpty {
                 HStack(spacing: 8) {
                     if model.busy { ProgressView().controlSize(.small) }
@@ -1024,6 +1153,8 @@ struct SetupView: View {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(model.report, forType: .string)
                     }.disabled(model.report.isEmpty)
+                    Button("Перезапустить сканер") { model.restartScanner() }
+                        .disabled(!model.scannerEnabled || model.scannerBusy)
                     Spacer()
                     Button("Готово") { model.showReport = false }.keyboardShortcut(.defaultAction)
                 }

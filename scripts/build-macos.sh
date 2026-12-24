@@ -254,10 +254,13 @@ STAGE="$APP/Contents/Resources/Engine"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$STAGE/bin" "$STAGE/Resources/bin" "$STAGE/Resources/cups" \
   "$STAGE/Resources/src" "$STAGE/Resources/licenses" "$STAGE/lib"
-cp "$ROOT/macos/agent.sh" "$ROOT/macos/hp-m1132-printer-app.conf" "$STAGE/"
+cp "$ROOT/macos/agent.sh" "$ROOT/macos/hp-m1132-printer-app.conf" "$ROOT/macos/scanner-agent.sh" "$STAGE/"
 cp "$ROOT/macos/com.alessia.hp-m1132-printer-app.plist" "$STAGE/agent.plist"
+cp "$ROOT/macos/com.alessia.hp-m1132-scanner.plist" "$STAGE/scanner-agent.plist"
 plutil -insert EnvironmentVariables.M1132_BUILD -string "$VERSION" "$STAGE/agent.plist"
+plutil -insert EnvironmentVariables.M1132_BUILD -string "$VERSION" "$STAGE/scanner-agent.plist"
 plutil -lint "$STAGE/agent.plist"
+plutil -lint "$STAGE/scanner-agent.plist"
 cp "$ROOT/hp-m1132-printer-app" "$STAGE/bin/"
 # Use Apple's system CUPS API in a separate process, isolated from libcups3.
 env -u CPPFLAGS -u LDFLAGS xcrun clang -O2 -Wall -arch arm64 -mmacosx-version-min=13.0 \
@@ -265,6 +268,17 @@ env -u CPPFLAGS -u LDFLAGS xcrun clang -O2 -Wall -arch arm64 -mmacosx-version-mi
 codesign --force --sign - "$STAGE/bin/hp-m1132-queue-state"
 codesign --verify --strict "$STAGE/bin/hp-m1132-queue-state"
 cp "$ROOT/macos/configure-printer.sh" "$STAGE/bin/hp-m1132-configure"
+cp "$ROOT/macos/scanner-agent.sh" "$STAGE/bin/hp-m1132-scanner"
+mkdir -p "$WORK/scanner"
+env -u CPPFLAGS -u LDFLAGS xcrun clang -O2 -Wall -Wextra -Werror -arch arm64 -mmacosx-version-min=13.0 \
+  -c "$ROOT/scanner/bonjour-local.c" -o "$WORK/scanner/bonjour-local.o"
+xcrun swiftc -swift-version 5 -O -target arm64-apple-macos13.0 \
+  "$ROOT/scanner/m1132-escl.swift" "$WORK/scanner/bonjour-local.o" \
+  -framework IOUSBHost -framework CoreGraphics -framework ImageIO -framework Network \
+  -o "$STAGE/bin/m1132-escl"
+xcrun swiftc -swift-version 5 -O -target arm64-apple-macos13.0 \
+  "$ROOT/scanner/m1132-usb-watcher.swift" -framework IOUSBHost -framework IOKit \
+  -o "$STAGE/bin/m1132-usb-watcher"
 cp "$WORK/src/foo2zjs-network/foo2zjs" "$STAGE/Resources/bin/foo2zjs-network"
 cp "$WORK/src/foo2zjs-usb/foo2zjs" "$STAGE/Resources/bin/foo2zjs-usb"
 cp -R "$DEPS/share/libcups3/." "$STAGE/Resources/cups/"
@@ -279,6 +293,8 @@ tar -czf "$STAGE/Resources/src/foo2zjs-usb-pristine-source.tar.gz" \
 cp "$WORK/foo2zjs.tgz" "$STAGE/Resources/src/foo2zjs-upstream-source.tar.gz"
 cp "$WORK/libusb.tbz2" "$STAGE/Resources/src/libusb-${LIBUSB_VER}-source.tar.bz2"
 cp "$ROOT/THIRD_PARTY.md" "$ROOT/LICENSE" "$STAGE/Resources/licenses/"
+cp "$ROOT/scanner/LICENSE-GPL-2.0-or-later" "$ROOT/scanner/LICENSE-MIT-m1132-scan" "$STAGE/Resources/licenses/"
+cp "$ROOT/scanner/THIRD_PARTY.md" "$STAGE/Resources/licenses/SCANNER-THIRD_PARTY.md"
 [[ -f "$WORK/src/foo2zjs-usb/COPYING" ]] && cp "$WORK/src/foo2zjs-usb/COPYING" "$STAGE/Resources/licenses/foo2zjs-COPYING" || true
 [[ -f "$WORK/src/pappl/LICENSE" ]] && cp "$WORK/src/pappl/LICENSE" "$STAGE/Resources/licenses/PAPPL-LICENSE" || true
 [[ -f "$WORK/src/libcups/LICENSE" ]] && cp "$WORK/src/libcups/LICENSE" "$STAGE/Resources/licenses/libcups-LICENSE" || true
@@ -287,9 +303,17 @@ cp "$ROOT/THIRD_PARTY.md" "$ROOT/LICENSE" "$STAGE/Resources/licenses/"
 
 (cd "$ROOT" && tar -czf "$STAGE/Resources/src/hp-m1132-printer-app-source.tar.gz" \
   -C "$ROOT" Makefile VERSION LICENSE README.md THIRD_PARTY.md CHANGELOG.md \
-  "Build and Install.command" src scripts macos tests/*.c tests/*.sh tests/*.py tests/pappl14_stub)
+  "Build and Install.command" src scripts macos scanner tests/*.c tests/*.swift tests/*.sh tests/*.py tests/pappl14_stub)
 
-chmod 755 "$STAGE/bin/hp-m1132-printer-app" "$STAGE/bin/hp-m1132-configure" "$STAGE/Resources/bin/foo2zjs-network" "$STAGE/Resources/bin/foo2zjs-usb"
+chmod 755 "$STAGE/bin/hp-m1132-printer-app" "$STAGE/bin/hp-m1132-configure" "$STAGE/bin/hp-m1132-scanner" \
+  "$STAGE/bin/m1132-escl" "$STAGE/bin/m1132-usb-watcher" "$STAGE/Resources/bin/foo2zjs-network" "$STAGE/Resources/bin/foo2zjs-usb"
+for scanner_binary in "$STAGE/bin/m1132-escl" "$STAGE/bin/m1132-usb-watcher"; do
+  lipo -verify_arch arm64 "$scanner_binary"
+  [[ "$(lipo -archs "$scanner_binary")" == "arm64" ]] || {
+    echo "ERROR: scanner binary must contain only arm64: $scanner_binary" >&2
+    exit 1
+  }
+done
 python3 "$ROOT/scripts/bundle-dylibs.py" "$STAGE/bin/hp-m1132-printer-app" "$STAGE/lib"
 
 # Reject non-relocatable Homebrew/build-tree dylib references.
@@ -313,6 +337,10 @@ for dylib in "$STAGE"/lib/*.dylib; do
   audit_macho "$dylib"
 done
 
+codesign --force --sign - "$STAGE/bin/m1132-escl"
+codesign --force --sign - "$STAGE/bin/m1132-usb-watcher"
+codesign --verify --strict "$STAGE/bin/m1132-escl"
+codesign --verify --strict "$STAGE/bin/m1132-usb-watcher"
 codesign --force --sign - "$STAGE/Resources/bin/foo2zjs-network"
 codesign --force --sign - "$STAGE/Resources/bin/foo2zjs-usb"
 for dylib in "$STAGE"/lib/*.dylib; do
@@ -359,7 +387,7 @@ with open(sys.argv[1], "wb") as target:
         CFBundleIdentifier="com.alessia.hp-m1132.setup", CFBundleExecutable="HP-M1132-Driver",
         CFBundleVersion=sys.argv[2], CFBundleShortVersionString=sys.argv[2],
         CFBundleIconFile="Printer.icns", CFBundlePackageType="APPL",
-        CFBundleDevelopmentRegion="ru", NSLocalNetworkUsageDescription="Доступ нужен для проверки подключения к принтеру и отправки документов на печать.", NSHighResolutionCapable=True,
+        CFBundleDevelopmentRegion="ru", NSLocalNetworkUsageDescription="Доступ нужен для проверки подключения к принтеру и для локального обнаружения USB-сканера.", NSBonjourServices=["_uscan._tcp"], NSHighResolutionCapable=True,
         LSMinimumSystemVersion="13.0", NSPrincipalClass="NSApplication"), target)
 PYAPP
 ICONSET="$WORK/Printer.iconset"
