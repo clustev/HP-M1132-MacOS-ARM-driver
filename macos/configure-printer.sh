@@ -282,6 +282,20 @@ recover_interrupted_transaction() {
   /bin/rm -f "$STATE".rollback.*
 }
 
+finish_removal() {
+  if [[ "$HAVE_MAC" == 1 ]]; then
+    jobs="$(/usr/bin/lpstat -o "$MAC_QUEUE")"
+    [[ -z "$jobs" ]] || exit 75
+    admin_queue remove -x "$MAC_QUEUE"
+  fi
+  CUPS_GATED=0
+  if [[ -n "$BACKUP" ]]; then /bin/rm -f "$BACKUP"; fi
+  TRANSACTION_OPEN=0 COMMITTED=1 STOPPED=0
+  /bin/rm -f "$record"
+  if [[ -n "$old_id" ]]; then drop_profile "$old_id"; fi
+  exit 0
+}
+
 add_physical_queue() {
   STEP="Создание очереди PAPPL"
   if [[ -n "$PROBE" && "$OFFLINE" == 0 ]]; then
@@ -499,19 +513,7 @@ else
   fi
 fi
 
-if [[ "$PHYSICAL_URI" == --remove ]]; then
-  if [[ "$HAVE_MAC" == 1 ]]; then
-    jobs="$(/usr/bin/lpstat -o "$MAC_QUEUE")"
-    [[ -z "$jobs" ]] || exit 75
-    admin_queue remove -x "$MAC_QUEUE"
-  fi
-  CUPS_GATED=0
-  if [[ -n "$BACKUP" ]]; then /bin/rm -f "$BACKUP"; fi
-  TRANSACTION_OPEN=0 COMMITTED=1 STOPPED=0
-  /bin/rm -f "$record"
-  if [[ -n "$old_id" ]]; then drop_profile "$old_id"; fi
-  exit 0
-fi
+if [[ "$PHYSICAL_URI" == --remove ]]; then finish_removal; fi
 if [[ -f "$LOCK/probe" ]]; then
   STEP="Проверка сети из службы печати"
   /bin/rm -f "$LOCK/probe"
