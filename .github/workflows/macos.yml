@@ -80,4 +80,4 @@ jobs:
           fi
           gh release create "v$version" "HP-M1132-Driver-$version.dmg" SHA256SUMS.txt \
             --target "$GITHUB_SHA" --prerelease --title "HP M1132 Driver $version" \
-            --notes "macOS 13+ on Apple Silicon. Drag the app into Applications, open it and configure once. Migrating from alpha8 stops the previous system service after confirmation. Retry user agent registration on upgrade from alpha9. If registration fails, choose foreground printing and keep the app open. Monochrome IPP compatibility, custom RAW ports, test page, diagnostics, USB and Windows SMB. Ad-hoc signed, not notarized. See README for migration and test limitations."
+            --notes "macOS 13+ on Apple Silicon. Replace the app in Applications, open it and choose Configure once. Allow local network access when asked. A new single-page PDF print test overrides copy and banner defaults. The background agent is associated with the app. Ad-hoc signed, not notarized. Physical device and macOS privacy prompts require manual verification."

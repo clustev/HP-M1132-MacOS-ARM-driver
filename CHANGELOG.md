@@ -1,3 +1,9 @@
+## 0.11.0-alpha11
+
+- Perform a native Network.framework TCP preflight during RAW and SMB setup. Keep it alive while macOS asks for Local Network permission. Associate the user agent with the app.
+- Ship a single A4 test PDF and request one copy, page one and no banners. Check outstanding jobs and debounce test submissions. Log encoded page counts.
+- Exercise the actual Swift preflight and test-print code in CI. Check the transmitted ZjStream page and copy counts with a two-copy user default.
+
 ## 0.10.0-alpha10
 
 - Retry failed per-user registration and reconcile an already-loaded agent. Check the legacy service even with a stale plist. Generate fresh user-owned settings on retry.

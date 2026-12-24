@@ -353,7 +353,7 @@ with open(sys.argv[1], "wb") as target:
         CFBundleIdentifier="com.alessia.hp-m1132.setup", CFBundleExecutable="HP-M1132-Driver",
         CFBundleVersion=sys.argv[2], CFBundleShortVersionString=sys.argv[2],
         CFBundleIconFile="Printer.icns", CFBundlePackageType="APPL",
-        CFBundleDevelopmentRegion="ru", NSLocalNetworkUsageDescription="Подключение к серверу печати в вашей сети.", NSHighResolutionCapable=True,
+        CFBundleDevelopmentRegion="ru", NSLocalNetworkUsageDescription="Доступ нужен для проверки подключения к принтеру и отправки документов на печать.", NSHighResolutionCapable=True,
         LSMinimumSystemVersion="13.0", NSPrincipalClass="NSApplication"), target)
 PYAPP
 ICONSET="$WORK/Printer.iconset"
@@ -363,6 +363,7 @@ for size in 16 32 128 256 512; do
   sips -z "$((size*2))" "$((size*2))" "$ROOT/macos/Printer.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Printer.icns"
+xcrun swift "$ROOT/scripts/test-page.swift" "$APP/Contents/Resources/TestPage.pdf" "$VERSION"
 plutil -lint "$APP/Contents/Info.plist"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"

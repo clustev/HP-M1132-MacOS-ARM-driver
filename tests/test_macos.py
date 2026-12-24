@@ -49,6 +49,28 @@ def read_job(listener, label):
             if not block: break
             output.extend(block)
     assert b'@PJL' in output and len(output) > 250, output[:200]
+    if label == "Test page":
+        # Parse records, not the compressed image bytes. ZJI_DMCOPIES is 4.
+        offset = output.index(b'JZJZ') + 4
+        records, copies = [], []
+        while True:
+            size, kind, count, _, signature = struct.unpack_from('>IIIHH',output,offset)
+            assert signature == 0x5a5a and 16 <= size <= len(output)-offset, (size, kind, offset)
+            records.append(kind)
+            if kind == 2:
+                item = offset + 16
+                for _ in range(count):
+                    length, key = struct.unpack_from('>IH',output,item)
+                    assert length >= 8 and item+length <= offset+size
+                    if key == 4:
+                        copies.append(struct.unpack_from('>I',output,item+8)[0])
+                    item += length
+            offset += size
+            if kind == 1: break
+        assert records.count(0) == records.count(2) == records.count(3) == 1, records
+        assert copies == [1], copies
+        assert b'JZJZ' not in output[offset:]
+        print('ZjStream: one document, one page, one copy', flush=True)
     print(label, 'RAW loopback received',len(output),'bytes on',target,flush=True)
 
 def validate(mode):
@@ -95,11 +117,22 @@ def session_roundtrip(args, name):
 controller = Path(os.environ['RUNNER_TEMP']) / 'test-session'
 ui = Path('macos/Setup.swift').read_text()
 harness = Path(os.environ['RUNNER_TEMP']) / 'SessionTest.swift'
-harness.write_text('import Foundation\n' + ui[ui.index('struct Reply {'):ui.index('enum Commands {')] +
-    'enum Commands { static let helper = CommandLine.arguments[1] }\n' +
-    ui[ui.index('final class PrintSession {'):ui.index('@MainActor final class SetupModel')] + """
+logic = ui[ui.index('struct Reply {'):ui.index('@MainActor final class SetupModel')]
+logic = logic.replace('static let helper = bin + "hp-m1132-configure"', 'static let helper = CommandLine.arguments[1]')
+harness.write_text('import Foundation\nimport Network\n' + logic + """
 @main struct SessionTest {
-    static func main() async {
+    @MainActor static func main() async {
+        if CommandLine.arguments[2] == "--network" {
+            let probe = NetworkProbe()
+            let result = await probe.check("127.0.0.1", CommandLine.arguments[3]) {}
+            guard case .connected = result else { exit(4) }
+            return
+        }
+        if CommandLine.arguments[2] == "--page" {
+            let result = await TestPrint.send(CommandLine.arguments[3])
+            print(result.text)
+            exit(result.code)
+        }
         let session = PrintSession()
         let result = await session.start(Array(CommandLine.arguments.dropFirst(2)), password: nil)
         if result.code != 0 {
@@ -123,6 +156,13 @@ with socket.socket() as listener:
     listener.settimeout(35)
     target = f'm1132raw://127.0.0.1:{listener.getsockname()[1]}'
     helper = engine / 'bin/hp-m1132-configure'
+    run(controller, helper, '--network', str(listener.getsockname()[1]))
+    with listener.accept()[0] as check:
+        check.settimeout(4)
+        assert not check.recv(1), 'Setup must send no print data'
+    print('Network preflight: connection made with zero payload',flush=True)
+    page = engine.parent / 'TestPage.pdf'
+    assert page.is_file()
     try:
         # Exercise the exact reported state (no queue, registration unavailable)
         # on this job's disposable user account. Always restore the test label.
@@ -140,11 +180,17 @@ with socket.socket() as listener:
         run(helper, target)
         plist = Path.home()/'Library/LaunchAgents/com.alessia.hp-m1132.agent.plist'
         assert plistlib.loads(plist.read_bytes())['ProgramArguments'] == [str(engine/'bin/hp-m1132-printer-app'), 'server']
-        for mode in ('monochrome','auto','auto-monochrome','bi-level','process-bi-level','process-monochrome','color','invalid-mode'):
+        assert plistlib.loads(plist.read_bytes())['AssociatedBundleIdentifiers'] == ['com.alessia.hp-m1132.setup']
+        for mode in ('monochrome' ,'auto','auto-monochrome','bi-level','process-bi-level','process-monochrome','color','invalid-mode'):
             validate(mode)
-        run('/usr/bin/lp','-d',queue,'-t','HP M1132 Test','-o','print-color-mode=monochrome',
-            '-o','ColorModel=Gray','-',input='HP LaserJet M1132\nTEST PRINT\n')
-        read_job(listener, 'Test page')
+        import select
+        run('/usr/bin/lpoptions','-p',queue,'-o','copies=2')
+        try:
+            run(controller, helper, '--page', page)
+            read_job(listener, 'Test page')
+            assert not select.select([listener], [], [], 3)[0], 'Extra TCP job after test page'
+        finally:
+            run('/usr/bin/lpoptions','-p',queue,'-r','copies')
         run('/usr/bin/lp','-d',queue,color_document())
         read_job(listener, 'Default RGB PDF')
         time.sleep(2)

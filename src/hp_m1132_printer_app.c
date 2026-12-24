@@ -20,7 +20,7 @@
 #include "smb.h"
 
 #ifndef VERSION
-#  define VERSION "0.10.0-alpha10"
+#  define VERSION "0.11.0-alpha11"
 #endif
 #if CUPS_VERSION_MAJOR < 3
 #  define cups_page_header_t cups_page_header2_t
@@ -633,6 +633,7 @@ static bool rendjob(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_
 
   if (canceled || !st->encoder_started || !st->encoder_ok || st->pages == 0) ok = false;
   bool smb = is_smb_job(job);
+  if (ok) papplLogJob(job, PAPPL_LOGLEVEL_INFO, "M1132 encoded pages=%u, copies per page=1", st->pages);
   if (ok) ok = smb ? submit_smb(job, device, st->zjs_path) : send_zjs(job, device, st);
   if (ok && st->usb_transport) drain_usb_backchannel(job, device);
 
@@ -744,6 +745,10 @@ static bool driver_cb(pappl_system_t *system, const char *driver_name, const cha
 }
 
 int main(int argc, char *argv[]) {
+  if (argc == 4 && !strcmp(argv[1], "--check-smb")) {
+    char uri[1120];
+    return smb_make_uri(uri, sizeof(uri), argv[2], argv[3]) ? 0 : 64;
+  }
   if (argc == 3 && !strcmp(argv[1], "--check-raw")) {
     char host[256];
     int port;

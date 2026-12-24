@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Network
 
 enum Mode: String, CaseIterable {
     case usb = "USB", raw = "RAW TCP", smb = "Windows"
@@ -157,10 +158,97 @@ final class PrintSession {
     }
 }
 
+// Keep the connection alive through the macOS Local Network alert. This
+// opens the selected endpoint without sending a print job or any payload.
+@MainActor final class NetworkProbe {
+    enum Result { case connected, denied, offline, cancelled }
+    private var connection: NWConnection?
+    private var continuation: CheckedContinuation<Result, Never>?
+    private var timeout: Task<Void, Never>?
+    private var waitingForAccess = false
+
+    func cancel() { finish(.cancelled) }
+
+    private func finish(_ result: Result) {
+        timeout?.cancel()
+        timeout = nil
+        connection?.stateUpdateHandler = nil
+        connection?.cancel()
+        connection = nil
+        let completion = continuation
+        continuation = nil
+        completion?.resume(returning: result)
+    }
+
+    private func expire(after seconds: UInt64) {
+        timeout?.cancel()
+        timeout = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: seconds * 1_000_000_000) }
+            catch { return }
+            guard let self else { return }
+            self.finish(self.waitingForAccess ? .denied : .offline)
+        }
+    }
+
+    func check(_ host: String, _ port: String, onPermission: @escaping () -> Void) async -> Result {
+        cancel()
+        guard let number = UInt16(port), number > 0, let tcp = NWEndpoint.Port(rawValue: number)
+            else { return .offline }
+        waitingForAccess = false
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: tcp, using: .tcp)
+        connection = conn
+        return await withCheckedContinuation { completion in
+            continuation = completion
+            conn.stateUpdateHandler = { [weak self, weak conn] state in
+                Task { @MainActor in
+                    guard let self, let conn, self.connection === conn else { return }
+                    switch state {
+                    case .ready: self.finish(.connected)
+                    case .cancelled: self.finish(.cancelled)
+                    case .waiting(let error):
+                        if conn.currentPath?.unsatisfiedReason == .localNetworkDenied ||
+                            error == .posix(.EACCES) || error == .posix(.EPERM) {
+                            if !self.waitingForAccess {
+                                self.waitingForAccess = true
+                                onPermission()
+                                self.expire(after: 40)
+                            }
+                        }
+                    case .failed(let error):
+                        let denied = self.waitingForAccess || error == .posix(.EACCES) ||
+                            error == .posix(.EPERM) || conn.currentPath?.unsatisfiedReason == .localNetworkDenied
+                        self.finish(denied ? .denied : .offline)
+                    default: break
+                    }
+                }
+            }
+            expire(after: 9)
+            conn.start(queue: .main)
+        }
+    }
+}
+
+enum TestPrint {
+    static func send(_ pdf: String) async -> Reply {
+        let idle = await Commands.run(Commands.helper, ["--check-idle"], timeout: 8)
+        guard idle.code == 0 else {
+            return Reply(code: 75, text: "Проверьте очередь. Пробная страница не отправлена.")
+        }
+        let args = ["-d", Commands.queue, "-t", "HP M1132 Test", "-n", "1",
+                    "-o", "copies=1", "-o", "page-ranges=1", "-o", "sides=one-sided",
+                    "-o", "job-sheets=none,none", "-o", "number-up=1",
+                    "-o", "print-color-mode=monochrome", "-o", "ColorModel=Gray", pdf]
+        return await Commands.run("/usr/bin/lp", args, timeout: 15)
+    }
+}
+
 @MainActor final class SetupModel: ObservableObject {
     @Published var mode: Mode = .raw {
         didSet {
             generation += 1
+            probe.cancel()
+            awaitingAccess = false
+            accessBlocked = false
             offline = false
             if !committing { busy = false }
             failed = false
@@ -179,6 +267,11 @@ final class PrintSession {
     @Published var busy = false
     @Published var committing = false
     @Published var offline = false
+    @Published var awaitingAccess = false
+    @Published var accessBlocked = false
+    private let probe = NetworkProbe()
+    private var lastTest: TimeInterval = -.infinity
+    var offlinePort: String { mode == .smb ? "445" : port }
     @Published var migration = false
     @Published var offerSession = false
     private var useSession = false
@@ -250,11 +343,38 @@ final class PrintSession {
         message = Commands.reason(reason) ?? String(reason.prefix(110))
     }
 
+    func cancelCheck() {
+        generation += 1
+        probe.cancel()
+        awaitingAccess = false
+        busy = false
+        message = ""
+    }
+
+    private func checkNetwork(_ target: String, _ port: String, args: [String], token: Int) async {
+        let outcome = await probe.check(target, port) { [weak self] in
+            self?.awaitingAccess = true
+            self?.message = "Разрешите доступ к локальной сети"
+        }
+        guard token == generation else { return }
+        awaitingAccess = false
+        pending = args
+        switch outcome {
+        case .connected: configure(args)
+        case .denied:
+            accessBlocked = true
+            fail("Откройте доступ к локальной сети и повторите настройку")
+        case .offline: busy = false; message = ""; offline = true
+        case .cancelled: busy = false; message = ""
+        }
+    }
+
     func submit() {
         guard !busy else { return }
         generation += 1
         failed = false
         details = ""
+        accessBlocked = false
         switch mode {
         case .usb:
             configure(selected.isEmpty ? ["--list-usb"] : [selected, "USB Direct"])
@@ -269,7 +389,16 @@ final class PrintSession {
             guard guest || (password.utf8.count < 1023 && password.rangeOfCharacter(from: .newlines) == nil) else {
                 fail("Проверьте пароль Windows"); return
             }
-            configure(["windows-smb","Windows SMB",computer,printer,account])
+            let target = computer.hasPrefix("[") && computer.hasSuffix("]") ? String(computer.dropFirst().dropLast()) : computer
+            let token = generation
+            busy = true
+            message = "Проверяю соединение…"
+            Task {
+                let check = await Commands.run(Commands.driver, ["--check-smb",computer,printer], timeout: 3)
+                guard token == generation else { return }
+                guard check.code == 0 else { fail("Проверьте сервер и имя общего принтера"); return }
+                await checkNetwork(target,"445",args: ["windows-smb","Windows SMB",computer,printer,account], token: token)
+            }
         case .raw:
             guard !host.isEmpty else { fail("Введите IP-адрес или имя сервера"); return }
             guard let ep = endpoint else { fail("Укажите порт от 1 до 65535"); return }
@@ -283,11 +412,7 @@ final class PrintSession {
                     fail(valid.code == 64 ? "Проверьте адрес. IPv6 вводите как [fd00::1]." : valid.explanation)
                     return
                 }
-                let probe = await Commands.run("/usr/bin/nc", ["-z","-G","2",ep.target,ep.port], timeout: 3)
-                guard token == generation else { return }
-                pending = [ep.uri, "RAW print server"]
-                if probe.code == 0 { configure(pending) }
-                else { busy = false; message = ""; offline = true }
+                await checkNetwork(ep.target,ep.port,args: [ep.uri, "RAW print server"], token: token)
             }
         }
     }
@@ -388,7 +513,11 @@ final class PrintSession {
     }
 
     func printTest() {
-        guard ready, !busy else { return }
+        guard ready, !busy, !accessBlocked else { return }
+        guard ProcessInfo.processInfo.systemUptime - lastTest >= 5 else {
+            message = "Страница уже отправлена"
+            return
+        }
         generation += 1
         committing = true
         busy = true
@@ -397,10 +526,12 @@ final class PrintSession {
         Task {
             defer { committing = false; busy = false }
             let before = await Commands.tail()
-            let result = await Commands.run("/usr/bin/lp", ["-d", Commands.queue, "-t", "HP M1132 Test",
-                "-o","print-color-mode=monochrome","-o","ColorModel=Gray", "-"],
-                timeout: 12, secret: "HP LaserJet M1132\n\nHP M1132 Driver  /  TEST PRINT\n\n0123456789   ABCDEFGHIJKLMNOPQRSTUVWXYZ\n\n" + String(repeating: "=", count: 60))
+            guard let pdf = Bundle.main.path(forResource: "TestPage", ofType: "pdf") else {
+                fail("Не найден файл пробной страницы"); return
+            }
+            let result = await TestPrint.send(pdf)
             guard result.code == 0 else { fail(result.explanation); return }
+            lastTest = ProcessInfo.processInfo.systemUptime
             details = result.text
             message = "Отправлено в очередь"
             for _ in 0..<8 {
@@ -495,7 +626,15 @@ struct SetupView: View {
                     else { Image(systemName: model.failed ? "exclamationmark.triangle.fill" : "checkmark.circle")
                             .foregroundColor(model.failed ? .orange : .green) }
                     Text(model.message).font(.callout).lineLimit(2).help(model.message)
-                    if model.failed {
+                    if model.awaitingAccess || model.accessBlocked {
+                        Spacer()
+                        Button("Настройки") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }.buttonStyle(.link)
+                        if model.awaitingAccess { Button("Отмена") { model.cancelCheck() }.buttonStyle(.link) }
+                    } else if model.failed {
                         Spacer()
                         Button("Детали") { showReport = true }.buttonStyle(.link)
                     }
@@ -505,14 +644,14 @@ struct SetupView: View {
             HStack {
                 Button { model.printTest() } label: {
                     Label("Пробная страница", systemImage: "doc.text")
-                }.help("Напечатать тестовую страницу").disabled(!model.ready || model.busy)
+                }.help("Напечатать тестовую страницу").disabled(!model.ready || model.busy || model.accessBlocked)
                 Spacer()
                 Button(scan ? "Найти принтер" : "Настроить") { model.submit() }
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(model.busy)
             }.controlSize(.large)
         }
         .padding(22).frame(width: 460)
-        .alert("Порт \(model.port) недоступен", isPresented: $model.offline) {
+        .alert("Порт \(model.offlinePort) недоступен", isPresented: $model.offline) {
             Button("Отмена", role: .cancel) {}
             Button("Настроить всё равно") { model.retry() }
         }
