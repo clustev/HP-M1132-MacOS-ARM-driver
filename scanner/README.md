@@ -1,6 +1,6 @@
 # Native M1132 USB Scanning
 
-Native USB scanning is included starting with `0.15.0-alpha15` and is managed from the app's USB tab. Setup installs a per-user LaunchAgent only when scanning is enabled. Print queues and their services remain independent.
+Native USB scanning is managed from the app's USB tab. Setup installs a per-user LaunchAgent only when scanning is enabled. Print queues and their services remain independent.
 
 The Swift service is built for ARM64 and directly accesses the scanner USB interface through Apple's `IOUSBHost`. It does not call the HP Scanner module and does not require Rosetta. eSCL is published through Bonjour for the local Mac only; the HTTP listener is bound to `127.0.0.1`.
 
@@ -29,7 +29,7 @@ The standard Image Capture and Preview windows have not been manually checked. D
 
 ## Known limitations
 
-Build, LaunchAgent management, service status, restart, diagnostics, and removal integration are implemented in the app. The UI was compile-checked and exercised in CI. ImageCaptureCore was physically checked in RGB at 150 DPI and grayscale at 300 DPI (2480×3508) on alpha16. Cancellation, scan-time errors, concurrent print and scan, USB disconnect during a job, and sleep/wake remain unverified.
+Build, LaunchAgent management, service status, restart, diagnostics, and removal integration are implemented in the app. The UI was compile-checked and exercised in CI. ImageCaptureCore was physically checked in RGB at 150 DPI and grayscale at 300 DPI (2480×3508). Cancellation, scan-time errors, concurrent print and scan, USB disconnect during a job, and sleep/wake remain unverified.
 
 The service does not write documents to its log. A temporary result is held in memory until delivered to the client and is removed from job state after delivery or retention expiry.
 
